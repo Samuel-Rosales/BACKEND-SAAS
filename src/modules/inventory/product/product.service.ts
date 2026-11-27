@@ -106,8 +106,18 @@ export class ProductService {
                 prisma.category.findFirst({ where: { id: data.categoryId, businessId } }),
                 prisma.measurementUnit.findUnique({ where: { id: data.unitId } }),
                 prisma.tax.findUnique({ where: { id: data.taxId } }),
-                data.sku ? prisma.product.findFirst({ where: { sku: data.sku, businessId } }) : null,
-                data.secondaryCode ? prisma.product.findFirst({ where: { secondaryCode: data.secondaryCode, businessId } }) : null,
+                data.sku
+                    ? prisma.product.findFirst({
+                        where: { sku: data.sku, businessId },
+                        orderBy: [{ isActive: 'desc' }, { id: 'desc' }]
+                    })
+                    : null,
+                data.secondaryCode
+                    ? prisma.product.findFirst({
+                        where: { secondaryCode: data.secondaryCode, businessId },
+                        orderBy: [{ isActive: 'desc' }, { id: 'desc' }]
+                    })
+                    : null,
                 hasInitialStock
                     ? prisma.depot.findFirst({
                         where: {
@@ -123,9 +133,35 @@ export class ProductService {
             if (!category) return { message: 'Categoría inválida', status: 404, data: null };
             if (!unit) return { message: 'Unidad inválida', status: 404, data: null };
             if (!tax) return { message: 'Impuesto inválido', status: 404, data: null };
-            if (existingSku) return { message: `SKU "${data.sku}" ya existe`, status: 400, data: null };
+            if (existingSku?.isActive) return { message: `SKU "${data.sku}" ya existe`, status: 400, data: null };
+            if (existingSec?.isActive) return { message: `El código secundario "${data.secondaryCode}" ya existe`, status: 400, data: null };
 
-            if (existingSec) return { message: `El código secundario "${data.secondaryCode}" ya existe`, status: 400, data: null };
+            const archivedConflict =
+                existingSku && !existingSku.isActive
+                    ? existingSku
+                    : existingSec && !existingSec.isActive
+                        ? existingSec
+                        : null;
+
+            if (archivedConflict) {
+                const matchedCode = existingSku && !existingSku.isActive ? data.sku : data.secondaryCode;
+                return {
+                    message: `El código "${matchedCode}" pertenece al producto archivado "${archivedConflict.name}". ¿Deseas restaurarlo?`,
+                    status: 409,
+                    data: {
+                        code: 'ARCHIVED_PRODUCT_CONFLICT',
+                        archivedProduct: {
+                            id: archivedConflict.id,
+                            name: archivedConflict.name,
+                            sku: archivedConflict.sku,
+                            secondaryCode: archivedConflict.secondaryCode,
+                            type: archivedConflict.type,
+                            salePrice: new Decimal(archivedConflict.salePrice).toNumber(),
+                            costPrice: new Decimal(archivedConflict.costPrice).toNumber(),
+                        }
+                    }
+                };
+            }
             if (hasInitialStock && !initialDepot) {
                 return { message: 'Depósito inicial inválido o no pertenece al negocio', status: 404, data: null };
             }
@@ -288,6 +324,7 @@ export class ProductService {
             categoryId?: number;
             type?: string;
             withPresentations?: string | number | boolean;
+            isActive?: boolean | string;
         }
     ) {
         try {
@@ -297,8 +334,14 @@ export class ProductService {
             const search = query.search ? String(query.search).trim() : undefined;
             const categoryId = query.categoryId ? Number(query.categoryId) : undefined;
             const type = query.type ? String(query.type) : undefined;
+            const isActive =
+                query.isActive === undefined
+                    ? true
+                    : query.isActive === true ||
+                      String(query.isActive).toLowerCase() === 'true' ||
+                      String(query.isActive) === '1';
 
-            const whereClause: any = { businessId, isActive: true };
+            const whereClause: any = { businessId, isActive };
 
             if (categoryId) whereClause.categoryId = categoryId;
             if (search) {
@@ -589,6 +632,7 @@ export class ProductService {
                 type: product.type,
                 typeName: this.getProductTypeName(product.type),
                 isPerishable: product.isPerishable,
+                isActive: product.isActive,
 
                 // Conversión de Decimal a Number (JS nativo)
                 salePrice: new Decimal(product.salePrice).toNumber(),
@@ -717,7 +761,26 @@ export class ProductService {
 
             if (rest.sku && rest.sku !== existingProduct.sku) {
                 validations.push(prisma.product.findFirst({ where: { sku: rest.sku, businessId, NOT: { id } } })
-                    .then(prod => { if (prod) throw new BusinessError(`El SKU ${rest.sku} ya está en uso`, 400); }));
+                    .then(prod => {
+                        if (prod) {
+                            const msg = prod.isActive
+                                ? `El SKU ${rest.sku} ya está en uso`
+                                : `El SKU ${rest.sku} pertenece al producto archivado "${prod.name}". Restáuralo o usa otro código.`;
+                            throw new BusinessError(msg, 400);
+                        }
+                    }));
+            }
+
+            if (rest.secondaryCode && rest.secondaryCode !== existingProduct.secondaryCode) {
+                validations.push(prisma.product.findFirst({ where: { secondaryCode: rest.secondaryCode, businessId, NOT: { id } } })
+                    .then(prod => {
+                        if (prod) {
+                            const msg = prod.isActive
+                                ? `El código secundario ${rest.secondaryCode} ya está en uso`
+                                : `El código secundario ${rest.secondaryCode} pertenece al producto archivado "${prod.name}". Restáuralo o usa otro código.`;
+                            throw new BusinessError(msg, 400);
+                        }
+                    }));
             }
 
             // Validación Extra: Si envían componentes, verificar que existan (Igual que en create)
@@ -1035,6 +1098,65 @@ export class ProductService {
         } catch (error) {
             console.error('Error al eliminar producto:', error);
             return { message: 'Error interno al procesar la eliminación', status: 500, data: null };
+        }
+    }
+
+    // 5.5 RESTAURAR PRODUCTO ARCHIVADO
+    async restore(businessId: number, userId: number, id: number) {
+        try {
+            const product = await prisma.product.findFirst({
+                where: { id, businessId }
+            });
+
+            if (!product) {
+                return { message: 'Producto no encontrado', status: 404, data: null };
+            }
+
+            if (product.isActive) {
+                return { message: 'El producto ya se encuentra activo', status: 400, data: null };
+            }
+
+            // Verificar que otro producto activo distinto no esté ocupando el mismo SKU o código secundario
+            const codeChecks: Prisma.ProductWhereInput[] = [];
+            if (product.sku) codeChecks.push({ sku: product.sku });
+            if (product.secondaryCode) codeChecks.push({ secondaryCode: product.secondaryCode });
+
+            if (codeChecks.length > 0) {
+                const activeConflict = await prisma.product.findFirst({
+                    where: {
+                        businessId,
+                        isActive: true,
+                        NOT: { id },
+                        OR: codeChecks
+                    },
+                    select: { id: true, name: true, sku: true, secondaryCode: true }
+                });
+
+                if (activeConflict) {
+                    return {
+                        message: `No se puede restaurar: ya existe un producto activo ("${activeConflict.name}") usando el mismo código.`,
+                        status: 409,
+                        data: null
+                    };
+                }
+            }
+
+            const restored = await prisma.product.update({
+                where: { id },
+                data: {
+                    isActive: true,
+                    updatedById: userId
+                }
+            });
+
+            return {
+                message: 'Producto restaurado exitosamente',
+                status: 200,
+                data: restored
+            };
+        } catch (error) {
+            console.error('Error al restaurar producto:', error);
+            return { message: 'Error interno al restaurar el producto', status: 500, data: null };
         }
     }
 

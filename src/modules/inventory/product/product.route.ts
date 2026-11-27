@@ -50,6 +50,14 @@ router.patch(
   controller.update
 );
 
+router.patch(
+  '/:id/restore',
+  requireBusinessPermission('PRODUCTS_WRITE'),
+  validator.validateId,
+  handleValidationErrors,
+  controller.restore
+);
+
 router.delete(
   '/:id', 
   requireBusinessPermission('PRODUCTS_WRITE'),

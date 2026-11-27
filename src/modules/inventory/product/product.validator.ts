@@ -248,7 +248,8 @@ export class ProductValidator {
         query('page').optional().isInt({ min: 1 }).toInt(),
         query('limit').optional().isInt({ min: 1, max: 5000 }).toInt(),
         query('search').optional().trim().isString(),
-        query('categoryId').optional().isInt().toInt()
+        query('categoryId').optional().isInt().toInt(),
+        query('isActive').optional().isIn(['true', 'false', '1', '0'])
     ];
 
     public validateId: ValidationChain[] = [

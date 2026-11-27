@@ -160,13 +160,20 @@ export class ProductController {
             const { businessId } = req.user;
 
             // Extraer query params
+            const rawIsActive = req.query.isActive;
+            const parsedIsActive =
+                rawIsActive === undefined
+                    ? undefined
+                    : String(rawIsActive).toLowerCase() === 'true' || String(rawIsActive) === '1';
+
             const query = {
                 page: req.query.page ? Number(req.query.page) : undefined,
                 limit: req.query.limit ? Number(req.query.limit) : undefined,
                 search: req.query.search ? String(req.query.search) : undefined,
                 categoryId: req.query.categoryId ? Number(req.query.categoryId) : undefined,
                 type: req.query.type as string,
-                withPresentations: req.query.withPresentations ? Number(req.query.withPresentations) : undefined
+                withPresentations: req.query.withPresentations ? Number(req.query.withPresentations) : undefined,
+                isActive: parsedIsActive
                 };
 
             const result = await service.findAll(businessId, query);
@@ -261,6 +268,32 @@ export class ProductController {
             console.error('Error en ProductController.remove:', error);
             return res.status(500).json({
                 message: 'Error interno al eliminar',
+                status: 500,
+                data: null
+            });
+        }
+    }
+
+    // 5.5 RESTAURAR PRODUCTO ARCHIVADO
+    async restore(req: Request, res: Response) {
+        try {
+            const { businessId, id: userId } = (req as any).user;
+            const id = Number(req.params.id);
+
+            if (!businessId) {
+                return res.status(400).json({
+                    message: 'El ID del negocio es obligatorio',
+                    status: 400,
+                    data: null
+                });
+            }
+
+            const result = await service.restore(businessId, userId, id);
+            return res.status(result.status).json(result);
+        } catch (error) {
+            console.error('Error en ProductController.restore:', error);
+            return res.status(500).json({
+                message: 'Error interno al restaurar el producto',
                 status: 500,
                 data: null
             });
