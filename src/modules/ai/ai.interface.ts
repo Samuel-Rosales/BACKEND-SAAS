@@ -1,5 +1,13 @@
 import { BusinessAiUsageInfo } from './ai.usage.service';
 
+export type ToolDomain = 'SALES' | 'INVENTORY' | 'COLLECTIONS' | 'FINANCE' | 'RESTAURANT';
+
+export interface AiAttachment {
+    mimeType: string;
+    data: string;
+    name?: string;
+}
+
 export interface ChatHistoryMessage {
     role: 'user' | 'model';
     text: string;
@@ -18,7 +26,7 @@ export interface AiConfirmSummaryLine {
 }
 
 export interface AiChatAction {
-    type: 'DOWNLOAD_PDF' | 'NAVIGATE' | 'VIEW_DATA' | 'OPEN_WHATSAPP' | 'ACTION_CONFIRM';
+    type: 'DOWNLOAD_PDF' | 'DOWNLOAD_EXCEL' | 'NAVIGATE' | 'VIEW_DATA' | 'OPEN_WHATSAPP' | 'ACTION_CONFIRM';
     label: string;
     endpoint?: string;
     url?: string;
@@ -49,5 +57,6 @@ export interface AiChatResponse {
 export interface ToolExecutionResult {
     data: any;
     action?: AiChatAction;
+    actions?: AiChatAction[];
     suggestedOptions?: string[];
 }
