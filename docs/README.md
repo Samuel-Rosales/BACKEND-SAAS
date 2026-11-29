@@ -47,6 +47,9 @@ Documentación completa de la API REST del sistema SaaS.
 - [Ventas (Sale)](./modules/sales/sale.md)
 - [Notas de Crédito (Credit Note)](./modules/sales/credit-note.md)
 
+### Módulo Reportes
+- [Reporte de Movimientos (Movements Report)](./modules/report/movements.md)
+
 ## 🔗 Base URL
 
 ```
