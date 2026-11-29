@@ -53,6 +53,7 @@ model User {
   // Plataforma - Pagos de Suscripción
   createdSubscriptionPayments  SubscriptionPayment[] @relation("SubscriptionPaymentCreatedBy")
   reviewedSubscriptionPayments SubscriptionPayment[] @relation("SubscriptionPaymentReviewedBy")
+  aiChatMessages               AiChatMessage[]
 }
 
 model UserContact {
@@ -204,6 +205,7 @@ model Business {
   expenseCategories ExpenseCategory[]
   expenses         Expense[]
   aiUsageRecords   BusinessAiUsage[]
+  aiChatMessages   AiChatMessage[]
   purchaseOrders   PurchaseOrder[]
   paymentMethods   PaymentMethod[]
 }
@@ -1256,6 +1258,24 @@ model BusinessAiUsage {
 
   @@unique([businessId, periodMonth])
   @@index([businessId, periodMonth])
+}
+
+model AiChatMessage {
+  id               Int      @id @default(autoincrement())
+  businessId       Int
+  userId           Int
+  role             String   @db.VarChar(16)
+  text             String   @db.Text
+  subagentJson     Json?
+  actionsJson      Json?
+  suggestedOptions Json?
+  route            String?  @db.VarChar(255)
+  createdAt        DateTime @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, userId, createdAt])
 }
 
 

@@ -50,6 +50,9 @@ Documentación completa de la API REST del sistema SaaS.
 ### Módulo Reportes
 - [Reporte de Movimientos (Movements Report)](./modules/report/movements.md)
 
+### Módulo Inteligencia Artificial (Guardián AI)
+- [Guardián AI: Streaming SSE, Memoria, Multimodalidad y Subagentes](./modules/ai/guardian-ai.md)
+
 ## 🔗 Base URL
 
 ```
