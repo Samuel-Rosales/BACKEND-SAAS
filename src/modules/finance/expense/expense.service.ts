@@ -5,6 +5,50 @@ import { Currency } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/client';
 
 export class ExpenseService {
+  private getVetDayKey(date: Date): string {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Caracas',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  }
+
+  private parseExpenseDate(raw?: string | Date | null): Date {
+    if (!raw) return new Date();
+    if (raw instanceof Date) return raw;
+    const trimmed = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return new Date(`${trimmed}T12:00:00-04:00`);
+    }
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  }
+
+  private parseVetDayBoundary(raw: string | Date, endOfDay: boolean): Date {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    const dayKey = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+      ? trimmed
+      : this.getVetDayKey(new Date(raw));
+    const suffix = endOfDay ? 'T23:59:59.999-04:00' : 'T00:00:00.000-04:00';
+    return new Date(`${dayKey}${suffix}`);
+  }
+
+  private getVetCurrentMonthBounds(now = new Date()): {
+    vetTodayKey: string;
+    startOfMonth: Date;
+    endOfMonth: Date;
+  } {
+    const vetTodayKey = this.getVetDayKey(now);
+    const [yearStr, monthStr] = vetTodayKey.split('-');
+    const lastDay = new Date(Date.UTC(Number(yearStr), Number(monthStr), 0)).getUTCDate();
+    const lastDayStr = String(lastDay).padStart(2, '0');
+    return {
+      vetTodayKey,
+      startOfMonth: new Date(`${yearStr}-${monthStr}-01T00:00:00.000-04:00`),
+      endOfMonth: new Date(`${yearStr}-${monthStr}-${lastDayStr}T23:59:59.999-04:00`),
+    };
+  }
 
   async create(businessId: number, memberId: number, data: CreateExpenseInterface) {
     try {
@@ -20,7 +64,7 @@ export class ExpenseService {
         };
       }
 
-      const expenseDate = data.expenseDate ? new Date(data.expenseDate) : new Date();
+      const expenseDate = this.parseExpenseDate(data.expenseDate);
 
       let activeExchangeRate = null;
       try {
@@ -31,8 +75,7 @@ export class ExpenseService {
 
       // Si no hay tasa histórica para la estrategia configurada, buscar la tasa registrada en o antes de expenseDate como respaldo
       if (!activeExchangeRate) {
-        const endOfDay = new Date(expenseDate);
-        endOfDay.setHours(23, 59, 59, 999);
+        const endOfDay = this.parseVetDayBoundary(this.getVetDayKey(expenseDate), true);
         activeExchangeRate = await prisma.exchangeRate.findFirst({
           where: {
             OR: [
@@ -137,14 +180,10 @@ export class ExpenseService {
       if (query.fromDate || query.toDate) {
         whereClause.expenseDate = {};
         if (query.fromDate) {
-          const from = new Date(query.fromDate);
-          from.setHours(0, 0, 0, 0);
-          whereClause.expenseDate.gte = from;
+          whereClause.expenseDate.gte = this.parseVetDayBoundary(query.fromDate, false);
         }
         if (query.toDate) {
-          const to = new Date(query.toDate);
-          to.setHours(23, 59, 59, 999);
-          whereClause.expenseDate.lte = to;
+          whereClause.expenseDate.lte = this.parseVetDayBoundary(query.toDate, true);
         }
       }
 
@@ -260,12 +299,12 @@ export class ExpenseService {
 
       const newCurrency = data.currency || existing.currency;
       const newAmount = data.amount !== undefined ? new Decimal(data.amount) : existing.amount;
-      const newExpenseDate = data.expenseDate ? new Date(data.expenseDate) : existing.expenseDate;
+      const newExpenseDate = data.expenseDate ? this.parseExpenseDate(data.expenseDate) : existing.expenseDate;
 
       let newExchangeRateId = existing.exchangeRateId;
       let newAmountInUSD = existing.amountInUSD;
 
-      const dateChanged = data.expenseDate !== undefined && new Date(data.expenseDate).getTime() !== existing.expenseDate.getTime();
+      const dateChanged = data.expenseDate !== undefined && newExpenseDate.getTime() !== existing.expenseDate.getTime();
       const amountChanged = data.amount !== undefined && !newAmount.equals(existing.amount);
       const currencyChanged = data.currency !== undefined && newCurrency !== existing.currency;
 
@@ -276,8 +315,7 @@ export class ExpenseService {
         } catch (e) {}
 
         if (!historicalRate) {
-          const endOfDay = new Date(newExpenseDate);
-          endOfDay.setHours(23, 59, 59, 999);
+          const endOfDay = this.parseVetDayBoundary(this.getVetDayKey(newExpenseDate), true);
           historicalRate = await prisma.exchangeRate.findFirst({
             where: {
               OR: [{ businessId }, { businessId: null }],
@@ -322,7 +360,7 @@ export class ExpenseService {
           currency: newCurrency,
           amountInUSD: newAmountInUSD,
           exchangeRateId: newExchangeRateId,
-          expenseDate: data.expenseDate ? new Date(data.expenseDate) : undefined,
+          expenseDate: data.expenseDate ? newExpenseDate : undefined,
           beneficiary: data.beneficiary !== undefined ? data.beneficiary.trim() || null : undefined,
           reference: data.reference !== undefined ? data.reference.trim() || null : undefined,
         },
@@ -384,17 +422,13 @@ export class ExpenseService {
 
   async getSummary(businessId: number, fromDate?: string, toDate?: string) {
     try {
-      const now = new Date();
+      const { vetTodayKey, startOfMonth, endOfMonth } = this.getVetCurrentMonthBounds();
 
-      // Fechas para el mes actual por defecto
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+      const startOfToday = this.parseVetDayBoundary(vetTodayKey, false);
+      const endOfToday = this.parseVetDayBoundary(vetTodayKey, true);
 
-      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-      const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-
-      const queryStart = fromDate ? new Date(fromDate) : startOfMonth;
-      const queryEnd = toDate ? new Date(toDate) : endOfMonth;
+      const queryStart = fromDate ? this.parseVetDayBoundary(fromDate, false) : startOfMonth;
+      const queryEnd = toDate ? this.parseVetDayBoundary(toDate, true) : endOfMonth;
 
       // Obtener todos los gastos no eliminados del rango
       const expenses = await prisma.expense.findMany({
@@ -487,15 +521,10 @@ export class ExpenseService {
     query: { fromDate?: string; toDate?: string; categoryId?: number; currency?: Currency }
   ) {
     try {
-      const now = new Date();
-      const defaultStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
-      const defaultEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+      const { startOfMonth: defaultStart, endOfMonth: defaultEnd } = this.getVetCurrentMonthBounds();
 
-      const queryStart = query.fromDate ? new Date(query.fromDate) : defaultStart;
-      queryStart.setHours(0, 0, 0, 0);
-
-      const queryEnd = query.toDate ? new Date(query.toDate) : defaultEnd;
-      queryEnd.setHours(23, 59, 59, 999);
+      const queryStart = query.fromDate ? this.parseVetDayBoundary(query.fromDate, false) : defaultStart;
+      const queryEnd = query.toDate ? this.parseVetDayBoundary(query.toDate, true) : defaultEnd;
 
       const whereClause: any = {
         businessId,
@@ -554,7 +583,7 @@ export class ExpenseService {
         currentCat.count += 1;
         categoryMap.set(catId, currentCat);
 
-        const dayKey = exp.expenseDate.toISOString().split('T')[0];
+        const dayKey = this.getVetDayKey(exp.expenseDate);
         const currentDay = dailyMap.get(dayKey) || { date: dayKey, totalInUSD: 0, count: 0 };
         currentDay.totalInUSD += usdVal;
         currentDay.count += 1;
@@ -583,8 +612,8 @@ export class ExpenseService {
         message: 'Reporte de gastos generado exitosamente',
         data: {
           period: {
-            fromDate: queryStart.toISOString().split('T')[0],
-            toDate: queryEnd.toISOString().split('T')[0],
+            fromDate: this.getVetDayKey(queryStart),
+            toDate: this.getVetDayKey(queryEnd),
             daysInPeriod,
           },
           periodTotals: {
