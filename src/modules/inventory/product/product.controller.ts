@@ -129,6 +129,19 @@ export class ProductController {
                 });
                 if (member) {
                     resolvedMembershipId = member.id;
+                } else if ((req as any).user?.isSuperAdmin) {
+                    const fallback =
+                        (await prisma.businessMember.findFirst({
+                            where: { businessId: Number(businessId), isActive: true, role: { code: 'OWNER' } },
+                            orderBy: { id: 'asc' },
+                            select: { id: true }
+                        })) ||
+                        (await prisma.businessMember.findFirst({
+                            where: { businessId: Number(businessId), isActive: true },
+                            orderBy: { id: 'asc' },
+                            select: { id: true }
+                        }));
+                    if (fallback) resolvedMembershipId = fallback.id;
                 }
             }
 

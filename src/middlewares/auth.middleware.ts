@@ -62,9 +62,10 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
           isActive: true,
         },
       });
- 
+
       // Si NO hay membresía:
-      // - Super admin: permitimos seleccionar el negocio, pero sin membershipId/roleId.
+      // - Super admin: permitimos seleccionar el negocio de forma transparente (sin aparecer en la lista de empleados de la tienda)
+      //   resolviendo una membresía operativa de respaldo (Dueño o primer miembro activo) para trazabilidad interna en escrituras.
       // - Usuario normal: 403.
       if (!membership && !user.isSuperAdmin) {
         return res.status(403).json({ message: 'No tienes acceso a esta empresa.' });
@@ -73,10 +74,25 @@ export const authMiddleware = async (req: Request, res: Response, next: NextFunc
       // Inyectamos el ID seguro del negocio
       req.user.businessId = businessId;
 
-      // Inyectamos datos de membresía solo si existe
       if (membership) {
         req.user.roleId = membership.roleId;
         req.user.membershipId = membership.id;
+      } else if (user.isSuperAdmin) {
+        const fallbackMembership =
+          (await prisma.businessMember.findFirst({
+            where: { businessId, isActive: true, role: { code: 'OWNER' } },
+            orderBy: { id: 'asc' },
+          })) ||
+          (await prisma.businessMember.findFirst({
+            where: { businessId, isActive: true },
+            orderBy: { id: 'asc' },
+          }));
+
+        if (fallbackMembership) {
+          req.user.roleId = fallbackMembership.roleId;
+          req.user.membershipId = fallbackMembership.id;
+          req.user.isVirtualSuperAdminAccess = true;
+        }
       }
     }
 

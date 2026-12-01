@@ -8,6 +8,15 @@ import { v2 as cloudinary } from 'cloudinary';
 
 export class BusinessService {
 
+  private async isSuperAdminUser(userId: number): Promise<boolean> {
+    if (!userId) return false;
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { isSuperAdmin: true }
+    });
+    return Boolean(user?.isSuperAdmin);
+  }
+
   private async ensurePlanByCode(tx: any, code: string) {
     const existing = await tx.subscriptionPlan.findUnique({ where: { code } });
     if (existing) return existing;
@@ -132,18 +141,22 @@ export class BusinessService {
   async findAllByUser(userId: number) {
 
     try {
+      const isSuperAdmin = await this.isSuperAdminUser(userId);
 
       const businesses = await prisma.business.findMany({
-        where: {
-          members: {
-            some: { userId: userId, isActive: true } // Solo donde soy miembro activo
-          }
-        },
+        where: isSuperAdmin
+          ? undefined
+          : {
+              members: {
+                some: { userId: userId, isActive: true } // Solo donde soy miembro activo
+              }
+            },
         include: {
           subscription: { select: { status: true, planType: true, endDate: true } },
-          members: { where: { userId: userId }, select: { role: { select: { name: true } } } },
+          members: { where: { userId: userId, isActive: true }, select: { role: { select: { name: true } } } },
           businessCategory: { select: { name: true } }
-        }
+        },
+        orderBy: { id: 'asc' }
       });
 
       if (!businesses) {
@@ -181,7 +194,7 @@ export class BusinessService {
       }
 
       const formattedBusinesses = businesses.map(business => {
-        const memberRole = business.members[0]?.role?.name || 'Miembro';
+        const memberRole = business.members[0]?.role?.name || (isSuperAdmin ? 'Dueño' : 'Miembro');
         const hashId = new HashId();
         const hashedId = hashId.encode(business.id);
         // console.log(`Negocio ID: ${business.id} => Hashed ID: ${hashedId}`);
@@ -220,19 +233,23 @@ export class BusinessService {
 
   async findOne(businessId: number, userId: number) {
       try {
+          const isSuperAdmin = await this.isSuperAdminUser(userId);
+
           // 1. Buscamos el negocio y el rol del usuario
           // QUITAMOS el include de exchangeRates porque esa lógica estaba mal
           const business = await prisma.business.findFirst({
-              where: {
-                  id: businessId,
-                  members: {
-                      some: { userId: userId, isActive: true }
-                  }
-              },
+              where: isSuperAdmin
+                  ? { id: businessId }
+                  : {
+                      id: businessId,
+                      members: {
+                          some: { userId: userId, isActive: true }
+                      }
+                  },
               include: {
-                  members: { 
-                      where: { userId: userId }, 
-                    select: { role: { select: { name: true, code: true } } } 
+                  members: {
+                      where: { userId: userId, isActive: true },
+                      select: { role: { select: { name: true, code: true } } }
                   },
                   subscription: { select: { status: true, planType: true, endDate: true } },
                   businessCategory: { select: { name: true, isRestaurant: true } },
@@ -280,14 +297,15 @@ export class BusinessService {
           }
 
           // 3. Formateamos la respuesta
-            const memberRoleCode = business.members[0]?.role?.code || null;
+          const memberRoleCode = business.members[0]?.role?.code || (isSuperAdmin ? 'OWNER' : null);
           const formattedBusiness = {
               ...business,
-              memberRole: business.members[0]?.role?.name || 'Miembro',
+              memberRole: business.members[0]?.role?.name || (isSuperAdmin ? 'Dueño' : 'Miembro'),
               memberRoleCode,
               memberPermissions: memberRoleCode
                   ? await getRolePermissions(memberRoleCode)
                   : [],
+              isSuperAdmin,
               isRestaurant: business.businessCategory.isRestaurant,
               enableCopCurrency: (business as any).enableCopCurrency ?? false,
               copExchangeRate: (business as any).copExchangeRate ? Number((business as any).copExchangeRate) : 4000.0,
@@ -623,11 +641,14 @@ export class BusinessService {
 
   async findOneForSettings(businessId: number, userId: number) {
     try {
-       const business = await prisma.business.findFirst({
-        where: {
-          id: businessId,
-          members: { some: { userId: userId, isActive: true } }
-        },
+      const isSuperAdmin = await this.isSuperAdminUser(userId);
+      const business = await prisma.business.findFirst({
+        where: isSuperAdmin
+          ? { id: businessId }
+          : {
+              id: businessId,
+              members: { some: { userId: userId, isActive: true } }
+            },
         include: {
             businessCategory: true, // Para mostrar la categoría actual en el select
             subscription: true
@@ -748,6 +769,21 @@ export class BusinessService {
       });
 
       if (!member) {
+        const isSuperAdmin = await this.isSuperAdminUser(userId);
+        if (isSuperAdmin) {
+          return {
+            message: 'Acceso verificado',
+            status: 200,
+            data: {
+              id: null,
+              businessId,
+              userId,
+              role: { code: 'OWNER', name: 'Dueño' },
+              user: { isSuperAdmin: true }
+            }
+          };
+        }
+
         return {
           message: 'No tienes permisos para modificar esta empresa.',
           status: 403,
