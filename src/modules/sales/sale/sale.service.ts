@@ -2286,8 +2286,10 @@ export class SaleService {
                 }
             });
 
-            const isSuperAdmin = Boolean(member?.user?.isSuperAdmin);
-            const roleCode = member?.role?.code || '';
+            const isSuperAdmin = member
+                ? Boolean(member.user?.isSuperAdmin)
+                : Boolean((await prisma.user.findUnique({ where: { id: userId }, select: { isSuperAdmin: true } }))?.isSuperAdmin);
+            const roleCode = member?.role?.code || (isSuperAdmin ? 'OWNER' : '');
             const isAdmin = isSuperAdmin || roleCode === 'ADMIN' || roleCode === 'OWNER' || roleCode === 'MANAGER';
 
             if (!isAdmin) {
