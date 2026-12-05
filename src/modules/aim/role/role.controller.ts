@@ -53,6 +53,7 @@ export class RoleController {
   };
 
   findAllWithOwner = async (req: Request, res: Response) => {
+    if (!(await this.ensureRoleMutationAuthorized(req, res))) return;
     const businessId: number | null = req.user?.businessId ?? null;
     const { status, data, message } = await this.service.findAllWithOwner(businessId);
     res.status(status).json({ message, data });
