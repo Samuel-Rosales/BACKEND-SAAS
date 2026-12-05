@@ -471,7 +471,8 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
         const allowedDeclarations = await getAllowedToolDeclarations(
             userContext.roleCode,
             params.isSuperAdmin,
-            routeDecision.domains
+            routeDecision.domains,
+            userContext.membershipId
         );
 
         const todayStr = params.clientLocalDate || (() => {

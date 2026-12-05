@@ -31,6 +31,24 @@ router.get(
     controller.findOne
 );
 
+// GET Permissions of an employee
+router.get(
+  '/:id/permissions',
+  requireBusinessPermission(['MEMBERS_VIEW', 'BUSINESS_SETTINGS_VIEW']),
+  validator.validateId,
+  handleValidationErrors,
+  controller.getPermissions
+);
+
+// PUT Permissions overrides of an employee
+router.put(
+  '/:id/permissions',
+  requireBusinessPermission(['BUSINESS_SETTINGS_EDIT', 'MEMBERS_MANAGE']),
+  validator.validateUpdatePermissions,
+  handleValidationErrors,
+  controller.updatePermissions
+);
+
 // PATCH: Cambiar rol o estado
 router.patch(
   '/:id', 

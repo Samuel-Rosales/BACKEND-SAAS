@@ -1,6 +1,8 @@
 import { prisma } from '@/configs';
 import { AddMemberInterface, UpdateMemberInterface } from './interfaces/index';
 import bcrypt from 'bcryptjs';
+import { roleService } from '@/modules/aim/role/role.service';
+import { permissionCache } from '@/utils/permission-cache';
 
 export class MemberService {
 
@@ -67,11 +69,20 @@ export class MemberService {
                     commissionValue = Number(data.commissionPercentage);
                 }
 
+                const resolvedRoleId = await roleService.resolveStoreRoleId(businessId, data.roleId);
+                if (!resolvedRoleId) {
+                    return {
+                        message: 'El rol seleccionado no es válido para esta empresa.',
+                        status: 400,
+                        data: null
+                    };
+                }
+
                 const newMember = await tx.businessMember.create({
                     data: {
                         businessId,
                         userId: user.id,
-                        roleId: data.roleId,
+                        roleId: resolvedRoleId,
                         isActive: true,
                         commissionPercentage: commissionValue
                     },
@@ -95,6 +106,8 @@ export class MemberService {
 
     async findAll(businessId: number, query?: { page?: number, limit?: number }) {
         try {
+            await roleService.ensureBusinessRolesInitialized(businessId);
+
             const page = Number(query?.page) || 1;
             const limit = Number(query?.limit) || 20;
             const skip = (page - 1) * limit;
@@ -103,12 +116,18 @@ export class MemberService {
                 where: { businessId },
                 include: {
                     user: { select: { id: true, name: true, ci: true } },
-                    role: { select: { code: true, name: true } }
+                    role: { select: { id: true, code: true, name: true } },
+                    _count: { select: { memberPermissions: true } }
                 },
                 orderBy: { joinedAt: 'desc' }
             });
 
-            const onlyEmployees = members.filter(member => member.role.code !== 'OWNER');
+            const onlyEmployees = members
+                .filter(member => member.role.code !== 'OWNER')
+                .map(({ _count, ...member }) => ({
+                    ...member,
+                    hasCustomPermissions: _count.memberPermissions > 0
+                }));
             const paginatedEmployees = onlyEmployees.slice(skip, skip + limit);
 
             if (onlyEmployees.length === 0) {
@@ -180,10 +199,25 @@ export class MemberService {
                 }
             }
 
+            const updatePayload: UpdateMemberInterface = { ...data };
+            if (updatePayload.roleId !== undefined) {
+                const resolvedRoleId = await roleService.resolveStoreRoleId(businessId, updatePayload.roleId);
+                if (!resolvedRoleId) {
+                    return {
+                        message: 'El rol seleccionado no es válido para esta empresa.',
+                        status: 400,
+                        data: null
+                    };
+                }
+                updatePayload.roleId = resolvedRoleId;
+            }
+
             const updatedMember = await prisma.businessMember.update({
                 where: { id: memberId, businessId },
-                data
+                data: updatePayload
             });
+
+            permissionCache.invalidate(`member:${memberId}`);
 
             const member = await prisma.businessMember.findUnique({
                 where: { id: memberId },
@@ -215,6 +249,7 @@ export class MemberService {
                 where: { id: memberId },
                 data: { isActive: false }
             });
+            permissionCache.invalidate(`member:${memberId}`);
             return { message: 'Miembro eliminado exitosamente', status: 200, data: deactivatedMember };
         } catch (error) {
             console.error('Error al eliminar el miembro:', error);

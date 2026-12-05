@@ -39,7 +39,8 @@ export const AI_TOOL_DECLARATIONS = [
 export const getAllowedToolDeclarations = async (
     roleCode?: string,
     isSuperAdmin: boolean = false,
-    domains?: ToolDomain[]
+    domains?: ToolDomain[],
+    memberId?: number
 ) => {
     const baseDecls = domains && domains.length > 0
         ? AI_TOOL_DECLARATIONS.filter((decl) => {
@@ -57,7 +58,7 @@ export const getAllowedToolDeclarations = async (
         baseDecls.map(async (decl) => {
             const required = TOOL_PERMISSIONS[decl.name];
             if (!required) return true;
-            return canAccessBusinessPermission(roleCode, required, false);
+            return canAccessBusinessPermission(roleCode, required, false, { memberId });
         })
     );
 
