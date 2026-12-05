@@ -3,6 +3,8 @@ import { CreateBusinessInterface, UpdateBusinessInterface, UpdateExchangeConfigI
 import { PlanType, SubStatus, ExchangeRateStrategy } from '@prisma/client'; // Importamos Enums de Prisma
 import { BusinessError, resolveBusinessExchangeRate, canAccessBusinessPermission, getRolePermissions } from '@/utils';
 import { BusinessPermissionCode } from '@/data/aim/role-permissions.data';
+import { permissionService } from '@/modules/aim/permission/permission.service';
+import { roleService } from '@/modules/aim/role/role.service';
 import { HashId } from '@/utils/hash-id';
 import { v2 as cloudinary } from 'cloudinary';
 
@@ -51,8 +53,8 @@ export class BusinessService {
       try {
         // A. Buscar el rol OWNER para asignarlo
         // (Si no tienes seeds, esto fallará. Asegúrate de tener roles en DB)
-        const adminRole = await tx.role.findUnique({
-          where: { code: 'OWNER' }
+        const adminRole = await tx.role.findFirst({
+          where: { businessId: null, code: 'OWNER' }
         });
 
         if (!adminRole) {
@@ -111,6 +113,9 @@ export class BusinessService {
             }
           }
         });
+
+        // F. Clonar roles base independientes para esta nueva tienda
+        await roleService.ensureBusinessRolesInitialized(newBusiness.id, tx);
 
         const formattedBusiness = {
           ...newBusiness,
@@ -249,7 +254,7 @@ export class BusinessService {
               include: {
                   members: {
                       where: { userId: userId, isActive: true },
-                      select: { role: { select: { name: true, code: true } } }
+                      select: { id: true, role: { select: { id: true, name: true, code: true } } }
                   },
                   subscription: { select: { status: true, planType: true, endDate: true } },
                   businessCategory: { select: { name: true, isRestaurant: true } },
@@ -297,14 +302,17 @@ export class BusinessService {
           }
 
           // 3. Formateamos la respuesta
-          const memberRoleCode = business.members[0]?.role?.code || (isSuperAdmin ? 'OWNER' : null);
+          const activeMember = business.members[0];
+          const memberRoleCode = activeMember?.role?.code || (isSuperAdmin ? 'OWNER' : null);
+          const memberPermissions = activeMember?.id
+              ? await permissionService.getEffectivePermissionsForMember(activeMember.id)
+              : (isSuperAdmin ? await getRolePermissions('OWNER') : []);
+
           const formattedBusiness = {
               ...business,
-              memberRole: business.members[0]?.role?.name || (isSuperAdmin ? 'Dueño' : 'Miembro'),
+              memberRole: activeMember?.role?.name || (isSuperAdmin ? 'Dueño' : 'Miembro'),
               memberRoleCode,
-              memberPermissions: memberRoleCode
-                  ? await getRolePermissions(memberRoleCode)
-                  : [],
+              memberPermissions,
               isSuperAdmin,
               isRestaurant: business.businessCategory.isRestaurant,
               enableCopCurrency: (business as any).enableCopCurrency ?? false,
@@ -763,7 +771,7 @@ export class BusinessService {
       const member = await prisma.businessMember.findFirst({
         where: { businessId, userId, isActive: true },
         include: {
-          role: { select: { code: true, name: true } },
+          role: { select: { id: true, code: true, name: true } },
           user: { select: { isSuperAdmin: true } }
         }
       });
@@ -795,7 +803,12 @@ export class BusinessService {
         const allowedByPermission = await canAccessBusinessPermission(
           member.role.code,
           options.permission,
-          member.user.isSuperAdmin
+          member.user.isSuperAdmin,
+          {
+            businessId,
+            memberId: member.id,
+            roleId: member.role.id,
+          }
         );
 
         if (!allowedByPermission) {

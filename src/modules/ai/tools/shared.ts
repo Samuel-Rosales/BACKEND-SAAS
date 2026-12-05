@@ -197,7 +197,9 @@ export const checkToolPermission = async (
     const roleCode = userContext?.roleCode || '';
     if (!roleCode) return { allowed: false, required };
 
-    const allowed = await canAccessBusinessPermission(roleCode, required, false);
+    const allowed = await canAccessBusinessPermission(roleCode, required, false, {
+        memberId: userContext?.membershipId
+    });
     return { allowed, required };
 };
 

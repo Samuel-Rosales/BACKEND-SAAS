@@ -2,7 +2,7 @@ import { prisma } from '@/configs';
 import { CreateSaleInterface, CreateSalePaymentDto, UpdateSaleInterface } from './interfaces';
 import { PaymentStatus, Conditions, SaleStatus, SaleType, ProductType, Prisma, MovementType, Currency, InstallmentStatus, QuotationStatus, CashStatus } from '@prisma/client';
 import { BusinessError } from '@/utils/catch-errors.util';
-import { computeClientDebt, resolveBusinessExchangeRate } from '@/utils';
+import { computeClientDebt, resolveBusinessExchangeRate, canAccessBusinessPermission } from '@/utils';
 import { Decimal } from '@prisma/client/runtime/client';
 
 const EPSILON = 0.02;
@@ -2290,7 +2290,14 @@ export class SaleService {
                 ? Boolean(member.user?.isSuperAdmin)
                 : Boolean((await prisma.user.findUnique({ where: { id: userId }, select: { isSuperAdmin: true } }))?.isSuperAdmin);
             const roleCode = member?.role?.code || (isSuperAdmin ? 'OWNER' : '');
-            const isAdmin = isSuperAdmin || roleCode === 'ADMIN' || roleCode === 'OWNER' || roleCode === 'MANAGER';
+            const hasSettingsEdit = member
+                ? await canAccessBusinessPermission(roleCode, 'BUSINESS_SETTINGS_EDIT', false, {
+                    businessId,
+                    memberId: member.id,
+                    roleId: member.roleId,
+                })
+                : false;
+            const isAdmin = isSuperAdmin || roleCode === 'ADMIN' || roleCode === 'OWNER' || roleCode === 'MANAGER' || hasSettingsEdit;
 
             if (!isAdmin) {
                 return {

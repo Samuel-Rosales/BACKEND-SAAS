@@ -41,7 +41,7 @@ export const requireBusinessPermission = (
           isActive: true,
         },
         include: {
-          role: { select: { code: true } },
+          role: { select: { id: true, code: true } },
         },
       });
 
@@ -51,6 +51,11 @@ export const requireBusinessPermission = (
         roleCode,
         permission,
         isSuperAdmin,
+        {
+          businessId,
+          roleId: membership?.role?.id,
+          memberId: membership?.id,
+        }
       );
 
       if (!allowed) {
@@ -59,6 +64,8 @@ export const requireBusinessPermission = (
 
       if (membership?.role?.code) {
         req.user.roleCode = membership.role.code;
+        req.user.roleId = membership.role.id;
+        req.user.membershipId = membership.id;
       }
 
       return next();

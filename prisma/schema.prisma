@@ -70,20 +70,26 @@ model UserContact {
 }
 
 model Role {
-  id      Int              @id @default(autoincrement())
-  name    String           @unique // Ej: "Administrador", "Cajero"
-  code    String           @unique // Ej: "ADMIN", "CASHIER" (para uso interno en código)
-  members BusinessMember[]
+  id          Int              @id @default(autoincrement())
+  name        String           // Ej: "Administrador", "Cajero"
+  code        String           // Ej: "ADMIN", "CASHIER" (para uso interno en código)
+  businessId  Int?
+  business    Business?        @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  members     BusinessMember[]
   permissions RolePermission[]
+
+  @@unique([businessId, code])
+  @@index([businessId])
 }
 
 model Permission {
-  id          Int              @id @default(autoincrement())
-  code        String           @unique
-  name        String
-  description String?
-  module      PermissionModule
-  roles       RolePermission[]
+  id                Int                        @id @default(autoincrement())
+  code              String                     @unique
+  name              String
+  description       String?
+  module            PermissionModule
+  roles             RolePermission[]
+  memberPermissions BusinessMemberPermission[]
 }
 
 model RolePermission {
@@ -93,6 +99,18 @@ model RolePermission {
   permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
 
   @@id([roleId, permissionId])
+}
+
+model BusinessMemberPermission {
+  memberId     Int
+  permissionId Int
+  granted      Boolean @default(true) // true = concede permiso extra, false = revoca permiso del rol
+
+  member     BusinessMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  permission Permission     @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([memberId, permissionId])
+  @@index([memberId])
 }
 
 // Tabla pivote: Relaciona Usuario <-> Negocio con un Rol específico
@@ -112,13 +130,14 @@ model BusinessMember {
   role     Role     @relation(fields: [roleId], references: [id])
 
   // Relaciones de auditoría y operación
-  sales          Sale[]
-  purchases      Purchase[]
-  stockMovements StockMovement[]
-  cashRegisters  CashRegister[]
-  quotations     Quotation[]
-  expenses       Expense[]
-  purchaseOrders PurchaseOrder[]
+  sales             Sale[]
+  purchases         Purchase[]
+  stockMovements    StockMovement[]
+  cashRegisters     CashRegister[]
+  quotations        Quotation[]
+  expenses          Expense[]
+  purchaseOrders    PurchaseOrder[]
+  memberPermissions BusinessMemberPermission[]
   managerBusinesses Business[] @relation("BusinessManagerCommission")
   managerSales      Sale[]     @relation("SaleManagerCommission")
 
@@ -208,6 +227,7 @@ model Business {
   aiChatMessages   AiChatMessage[]
   purchaseOrders   PurchaseOrder[]
   paymentMethods   PaymentMethod[]
+  roles            Role[]
 }
 
 model BusinessCategory {

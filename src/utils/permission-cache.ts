@@ -8,27 +8,35 @@ type CacheEntry = {
 class PermissionCache {
   private cache = new Map<string, CacheEntry>();
 
-  get(roleCode: string): string[] | null {
-    const entry = this.cache.get(roleCode);
+  get(key: string): string[] | null {
+    const entry = this.cache.get(key);
     if (!entry) return null;
 
     if (Date.now() > entry.expiresAt) {
-      this.cache.delete(roleCode);
+      this.cache.delete(key);
       return null;
     }
 
     return [...entry.permissions];
   }
 
-  set(roleCode: string, permissions: string[]): void {
-    this.cache.set(roleCode, {
+  set(key: string, permissions: string[]): void {
+    this.cache.set(key, {
       permissions: [...permissions],
       expiresAt: Date.now() + CACHE_TTL_MS,
     });
   }
 
-  invalidate(roleCode: string): void {
-    this.cache.delete(roleCode);
+  invalidate(key: string): void {
+    this.cache.delete(key);
+  }
+
+  invalidateByPrefix(prefix: string): void {
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.cache.delete(key);
+      }
+    }
   }
 
   invalidateAll(): void {
