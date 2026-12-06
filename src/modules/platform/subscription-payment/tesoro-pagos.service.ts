@@ -19,15 +19,9 @@ export class TesoroPagosService {
 
   private readonly baseUrl = 'tesoropagos.bt.com.ve';
   private readonly defaultSucursal = '01597001';
-  private readonly defaultCaja = '04';
-  private readonly defaultPassword = '654321';
-  private readonly fallbackCaja = '03';
-  private readonly fallbackPassword = '0000';
 
-  private cookieJar: string[] = [];
-  private isAuthenticated = false;
-  private lastSessionTime = 0;
-  private isAuthenticating = false;
+  // Cola serial para evitar inicios de sesión simultáneos contra la misma caja bancaria
+  private validationQueue: Promise<unknown> = Promise.resolve();
 
   public static getInstance(): TesoroPagosService {
     if (!TesoroPagosService.instance) {
@@ -66,12 +60,12 @@ export class TesoroPagosService {
     return `${formattedInt},${decPart}`;
   }
 
-  private updateCookies(newCookies?: string[]) {
-    if (!newCookies || newCookies.length === 0) return;
+  private mergeCookies(cookieJar: string[], newCookies?: string[]): string[] {
+    if (!newCookies || newCookies.length === 0) return cookieJar;
     const cookieMap = new Map<string, string>();
 
     // Cargar existentes preservando el '=' en valores base64
-    for (const c of this.cookieJar) {
+    for (const c of cookieJar) {
       const eqIdx = c.indexOf('=');
       if (eqIdx !== -1) {
         cookieMap.set(c.slice(0, eqIdx).trim(), c.slice(eqIdx + 1).trim());
@@ -87,19 +81,18 @@ export class TesoroPagosService {
       }
     }
 
-    this.cookieJar = Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`);
+    return Array.from(cookieMap.entries()).map(([k, v]) => `${k}=${v}`);
   }
 
-  private getCookieHeader(): string {
-    return this.cookieJar.join('; ');
-  }
-
-  private async request(options: {
-    path: string;
-    method: 'GET' | 'POST';
-    headers?: Record<string, string>;
-    body?: string;
-  }): Promise<{ statusCode: number; headers: Record<string, any>; body: string }> {
+  private async request(
+    cookieJar: string[],
+    options: {
+      path: string;
+      method: 'GET' | 'POST';
+      headers?: Record<string, string>;
+      body?: string;
+    }
+  ): Promise<{ statusCode: number; headers: Record<string, any>; body: string; cookies: string[] }> {
     return new Promise((resolve, reject) => {
       let p = options.path;
       if (p.startsWith(`https://${this.baseUrl}`)) {
@@ -111,7 +104,7 @@ export class TesoroPagosService {
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'es-ES,es;q=0.9',
-        Cookie: this.getCookieHeader(),
+        Cookie: cookieJar.join('; '),
         ...(options.headers || {}),
       };
 
@@ -125,13 +118,14 @@ export class TesoroPagosService {
         },
         (res) => {
           let data = '';
-          this.updateCookies(res.headers['set-cookie']);
+          const updatedCookies = this.mergeCookies(cookieJar, res.headers['set-cookie']);
           res.on('data', (chunk) => (data += chunk));
           res.on('end', () =>
             resolve({
               statusCode: res.statusCode || 0,
               headers: res.headers,
               body: data,
+              cookies: updatedCookies,
             })
           );
         }
@@ -150,98 +144,163 @@ export class TesoroPagosService {
     });
   }
 
-  private async ensureAuthenticated(): Promise<boolean> {
-    const now = Date.now();
-    // Reutilizar sesión si tiene menos de 2.5 minutos y ya está autenticado
-    if (this.isAuthenticated && now - this.lastSessionTime < 150000) {
-      return true;
+  private extractAlertText(html: string): string | null {
+    const match = html.match(/role="alert"[^>]*>([\s\S]*?)<\/div>/i);
+    if (!match) return null;
+    const text = match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    return text || null;
+  }
+
+  private extractLogoutToken(html: string): string | null {
+    const logoutMatch = html.match(/id="logout-form"[^>]*>[\s\S]*?name="_token"\s+value="([^"]+)"/i);
+    if (logoutMatch) return logoutMatch[1];
+    const anyToken = html.match(/name="_token"\s+value="([^"]+)"/);
+    return anyToken ? anyToken[1] : null;
+  }
+
+  private async loginSession(
+    sucursal: string,
+    caja: string,
+    password: string
+  ): Promise<{ ok: boolean; cookies: string[]; errorAlert?: string | null }> {
+    let cookies: string[] = [];
+
+    console.log(`[TesoroPagos] Iniciando sesión en Banco del Tesoro (Sucursal ${sucursal}, Caja ${caja})...`);
+    const getRes = await this.request(cookies, { path: '/login', method: 'GET' });
+    cookies = getRes.cookies;
+
+    const tokenMatch = getRes.body.match(/name="_token"\s+value="([^"]+)"/);
+    if (!tokenMatch) {
+      console.warn('[TesoroPagos] No se encontró CSRF token en /login');
+      return { ok: false, cookies, errorAlert: null };
     }
 
-    if (this.isAuthenticating) {
-      await new Promise((r) => setTimeout(r, 1200));
-      return this.isAuthenticated;
+    const postBody = new URLSearchParams({
+      _token: tokenMatch[1],
+      security_code: sucursal,
+      box_number: caja,
+      password,
+    }).toString();
+
+    const postRes = await this.request(cookies, {
+      path: '/login',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': String(Buffer.byteLength(postBody)),
+        Referer: `https://${this.baseUrl}/login`,
+        Origin: `https://${this.baseUrl}`,
+      },
+      body: postBody,
+    });
+    cookies = postRes.cookies;
+
+    const location = postRes.headers.location || '';
+    if (location.includes('dashboard') || location.includes('pago-movil')) {
+      console.log(`[TesoroPagos] ¡Sesión iniciada con éxito en Caja ${caja}!`);
+      return { ok: true, cookies };
     }
 
-    this.isAuthenticating = true;
+    let alertText: string | null = null;
+    if (location) {
+      const followRes = await this.request(cookies, { path: location, method: 'GET' });
+      cookies = followRes.cookies;
+      alertText = this.extractAlertText(followRes.body);
+    } else {
+      alertText = this.extractAlertText(postRes.body);
+    }
+
+    console.warn(
+      `[TesoroPagos] Caja ${caja} rechazó login (Status ${postRes.statusCode}, Location: ${location}, Alerta: ${alertText || 'sin detalle'})`
+    );
+    return { ok: false, cookies, errorAlert: alertText };
+  }
+
+  private async logoutSession(cookies: string[], caja: string, knownToken?: string | null): Promise<void> {
     try {
-      // 1. Si tenemos cookies previas, probamos si /pago-movil sigue activo sin re-loguear
-      if (this.cookieJar.length > 0) {
-        const checkPm = await this.request({ path: '/pago-movil', method: 'GET' });
-        if (checkPm.body.includes('form-confirmacion-pago') || checkPm.body.includes('btn-validar-pago')) {
-          console.log('[TesoroPagos] Sesión existente aún válida en /pago-movil');
-          this.isAuthenticated = true;
-          this.lastSessionTime = Date.now();
-          return true;
-        }
+      let jar = cookies;
+      let token = knownToken || null;
+
+      if (!token) {
+        const pmCheck = await this.request(jar, { path: '/pago-movil', method: 'GET' });
+        jar = pmCheck.cookies;
+        token = this.extractLogoutToken(pmCheck.body);
       }
 
-      // Caja exclusiva para Guardian (Caja 04). La Caja 03 queda 100% dedicada a Pericon sin interferencias.
-      const caja = process.env.TESORO_CAJA || this.defaultCaja;
-      const password = process.env.TESORO_PASSWORD || this.defaultPassword;
-
-      console.log(`[TesoroPagos] Conectando a Banco del Tesoro (Sucursal ${this.defaultSucursal}, Caja ${caja})...`);
-
-      // Obtener CSRF token fresco desde /login
-      const getRes = await this.request({ path: '/login', method: 'GET' });
-      const tokenMatch = getRes.body.match(/name="_token"\s+value="([^"]+)"/);
-      if (!tokenMatch) {
-        console.warn('[TesoroPagos] No se encontró CSRF token en /login');
-        return false;
+      if (!token) {
+        console.warn(`[TesoroPagos] No se encontró CSRF token para cerrar sesión en Caja ${caja}`);
+        return;
       }
-      const csrfToken = tokenMatch[1];
 
-      const postBody = new URLSearchParams({
-        _token: csrfToken,
-        security_code: process.env.TESORO_SUCURSAL || this.defaultSucursal,
-        box_number: caja,
-        password: password,
-      }).toString();
-
-      const postRes = await this.request({
-        path: '/login',
+      const logoutBody = new URLSearchParams({ _token: token }).toString();
+      const logoutRes = await this.request(jar, {
+        path: '/logout',
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
-          'Content-Length': String(Buffer.byteLength(postBody)),
-          Referer: `https://${this.baseUrl}/login`,
+          'Content-Length': String(Buffer.byteLength(logoutBody)),
+          Referer: `https://${this.baseUrl}/pago-movil`,
           Origin: `https://${this.baseUrl}`,
         },
-        body: postBody,
+        body: logoutBody,
       });
-
-      const location = postRes.headers.location || '';
-      if (location.includes('dashboard') || location.includes('pago-movil')) {
-        console.log(`[TesoroPagos] ¡Sesión iniciada con éxito en Caja ${caja}!`);
-        this.isAuthenticated = true;
-        this.lastSessionTime = Date.now();
-        return true;
-      }
-
-      console.warn(`[TesoroPagos] Caja ${caja} no disponible (Status ${postRes.statusCode}, Location: ${location}).`);
-      return false;
-    } catch (error) {
-      console.error('[TesoroPagos] Error en ensureAuthenticated:', error);
-      return false;
-    } finally {
-      this.isAuthenticating = false;
+      console.log(`[TesoroPagos] Sesión cerrada automáticamente en Caja ${caja} (HTTP ${logoutRes.statusCode}).`);
+    } catch (logoutErr) {
+      console.error(`[TesoroPagos] Error cerrando sesión en Caja ${caja}:`, logoutErr);
     }
   }
 
   public async validatePayment(params: TesoroValidateParams): Promise<TesoroValidationResult> {
+    const run = () => this.executeValidation(params);
+    const task = this.validationQueue.then(run, run);
+    this.validationQueue = task.then(
+      () => undefined,
+      () => undefined
+    );
+    return task;
+  }
+
+  private async executeValidation(params: TesoroValidateParams): Promise<TesoroValidationResult> {
+    const sucursal = (process.env.TESORO_SUCURSAL || this.defaultSucursal).trim();
+    const caja = (process.env.TESORO_CAJA || '').trim();
+    const password = (process.env.TESORO_PASSWORD || '').trim();
+
+    if (!caja || !password) {
+      console.warn('[TesoroPagos] Variables TESORO_CAJA / TESORO_PASSWORD no configuradas en el servidor.');
+      return {
+        success: false,
+        approved: false,
+        message: 'La verificación automática con Banco del Tesoro no está configurada en el servidor.',
+      };
+    }
+
+    let cookies: string[] = [];
+    let loggedIn = false;
+    let logoutToken: string | null = null;
+
     try {
-      let authOk = await this.ensureAuthenticated();
-      if (!authOk) {
-        this.cookieJar = [];
-        this.isAuthenticated = false;
-        authOk = await this.ensureAuthenticated();
-        if (!authOk) {
+      const auth = await this.loginSession(sucursal, caja, password);
+      cookies = auth.cookies;
+
+      if (!auth.ok) {
+        const alertUpper = (auth.errorAlert || '').toUpperCase();
+        if (alertUpper.includes('SESION ABIERTA')) {
           return {
             success: false,
             approved: false,
-            message: 'No se pudo establecer conexión segura con el Banco del Tesoro.',
+            message: `La Caja ${caja} de Banco del Tesoro reporta una sesión abierta. Cierra la sesión activa o registra el comprobante para revisión.`,
           };
         }
+        return {
+          success: false,
+          approved: false,
+          message: auth.errorAlert
+            ? `Banco del Tesoro respondió: ${auth.errorAlert}`
+            : 'No se pudo establecer conexión segura con el Banco del Tesoro.',
+        };
       }
+
+      loggedIn = true;
 
       const cleanBank = this.cleanBankCode(params.originBank);
       const cleanPhone = this.cleanPhone(params.originPhone);
@@ -249,12 +308,15 @@ export class TesoroPagosService {
       const cleanAmount = this.formatAmount(params.amountBs);
 
       console.log(
-        `[TesoroPagos] Validando pago: Monto=${cleanAmount} Bs, Banco=${cleanBank}, Teléfono=${cleanPhone}, Ref=${cleanRef}`
+        `[TesoroPagos] Validando pago (Caja ${caja}): Monto=${cleanAmount} Bs, Banco=${cleanBank}, Teléfono=${cleanPhone}, Ref=${cleanRef}`
       );
 
-      // 1. Obtener CSRF token de la página /pago-movil
-      let pmPage = await this.request({ path: '/pago-movil', method: 'GET' });
-      let formTokenMatch = pmPage.body.match(/id="form-confirmacion-pago"[^>]*>.*?name="_token"\s+value="([^"]+)"/s);
+      // 1. Obtener CSRF token fresco de /pago-movil
+      const pmPage = await this.request(cookies, { path: '/pago-movil', method: 'GET' });
+      cookies = pmPage.cookies;
+      logoutToken = this.extractLogoutToken(pmPage.body);
+
+      const formTokenMatch = pmPage.body.match(/id="form-confirmacion-pago"[^>]*>.*?name="_token"\s+value="([^"]+)"/s);
       let formToken = formTokenMatch ? formTokenMatch[1] : '';
 
       if (!formToken) {
@@ -262,24 +324,7 @@ export class TesoroPagosService {
         if (metaMatch) formToken = metaMatch[1];
       }
 
-      // Si la página redirigió a /login o no tiene token, la sesión expiró; re-autenticar y reintentar una vez
       if (!formToken || pmPage.statusCode === 302 || pmPage.headers.location?.includes('login')) {
-        console.warn('[TesoroPagos] Sesión no válida en /pago-movil. Re-autenticando...');
-        this.isAuthenticated = false;
-        this.cookieJar = [];
-        const reAuth = await this.ensureAuthenticated();
-        if (reAuth) {
-          pmPage = await this.request({ path: '/pago-movil', method: 'GET' });
-          formTokenMatch = pmPage.body.match(/id="form-confirmacion-pago"[^>]*>.*?name="_token"\s+value="([^"]+)"/s);
-          formToken = formTokenMatch ? formTokenMatch[1] : '';
-          if (!formToken) {
-            const metaMatch = pmPage.body.match(/<meta\s+name="csrf-token"\s+content="([^"]+)"/i);
-            if (metaMatch) formToken = metaMatch[1];
-          }
-        }
-      }
-
-      if (!formToken) {
         console.warn('[TesoroPagos] No se pudo obtener token de formulario en /pago-movil');
         return {
           success: false,
@@ -297,7 +342,7 @@ export class TesoroPagosService {
         referencia: cleanRef,
       }).toString();
 
-      const valRes = await this.request({
+      const valRes = await this.request(cookies, {
         path: '/pago-movil',
         method: 'POST',
         headers: {
@@ -308,21 +353,24 @@ export class TesoroPagosService {
         },
         body: postData,
       });
+      cookies = valRes.cookies;
 
       let body = valRes.body;
       if ([301, 302, 303, 307].includes(valRes.statusCode)) {
         const nextLoc = valRes.headers.location || '/pago-movil';
         console.log(`[TesoroPagos] Siguiendo redirección de validación a ${nextLoc}...`);
-        const redirectedRes = await this.request({
+        const redirectedRes = await this.request(cookies, {
           path: nextLoc,
           method: 'GET',
           headers: {
             Referer: `https://${this.baseUrl}/pago-movil`,
           },
         });
+        cookies = redirectedRes.cookies;
         body = redirectedRes.body;
       }
 
+      logoutToken = this.extractLogoutToken(body) || logoutToken;
       console.log(`[TesoroPagos] Respuesta HTTP: ${valRes.statusCode}, longitud procesada ${body.length}`);
 
       // 3. Analizar respuesta bancaria
@@ -357,11 +405,10 @@ export class TesoroPagosService {
 
       if (body.toLowerCase().includes('sesión expirada') || valRes.headers.location?.includes('login')) {
         console.warn('[TesoroPagos] Sesión expiró durante la consulta');
-        this.isAuthenticated = false;
         return {
           success: false,
           approved: false,
-          message: 'La sesión bancaria se está renovando. Por favor intenta de nuevo en unos segundos.',
+          message: 'La sesión bancaria se renovó. Por favor intenta de nuevo en unos segundos.',
         };
       }
 
@@ -377,6 +424,10 @@ export class TesoroPagosService {
         approved: false,
         message: `Error de conexión con el banco: ${error?.message || error}`,
       };
+    } finally {
+      if (loggedIn) {
+        await this.logoutSession(cookies, caja, logoutToken);
+      }
     }
   }
 }
