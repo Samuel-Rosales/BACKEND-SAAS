@@ -124,7 +124,10 @@ export class SubscriptionPaymentService {
 
       const reviewNote = autoApproved
         ? `Aprobado automáticamente por verificación en línea. Banco: ${data.originBank || '0102'}`
-        : data.reviewNote;
+        : data.reviewNote?.trim() ||
+          (data.currency === 'VES' && (data.originBank || data.originPhone || bankMessage)
+            ? `Revisión manual (Banco: ${data.originBank || '—'} | Tel: ${data.originPhone || '—'})${bankMessage ? ` — ${bankMessage}` : ''}`.slice(0, 500)
+            : undefined);
 
       const payment = await prisma.subscriptionPayment.create({
         data: {
@@ -175,6 +178,7 @@ export class SubscriptionPaymentService {
             planId: resolvedPlan.planId,
             planType: resolvedPlan.planType,
             endDate: newEndDate,
+            lastPaymentRef: payment.reference,
           },
           select: {
             id: true,
