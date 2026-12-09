@@ -1,5 +1,6 @@
 import { prisma } from '@/configs';
 import { CreateProductPresentationInterface, UpdateProductPresentationInterface } from './interfaces';
+import { cleanupReplacedCloudinaryImage } from '@/utils';
 
 export class ProductPresentationService {
 
@@ -47,7 +48,9 @@ export class ProductPresentationService {
                     name: data.name,
                     factor: data.factor,
                     barCode: data.barCode || null,
-                    price: data.price || 0
+                    price: data.price || 0,
+                    imageUrl: data.imageUrl || null,
+                    imagePublicId: data.imagePublicId || null,
                 }
             });
 
@@ -124,10 +127,9 @@ export class ProductPresentationService {
                 return { message: 'El producto no existe o no pertenece a tu negocio', status: 404, data: null };
             }
 
-            if (product.unit.type === 'UNIT') {
-                const isInteger = Number.isInteger(data.factor); 
-                // O también: data.factor % 1 === 0
-                
+            if (product.unit.type === 'UNIT' && data.factor !== undefined) {
+                const isInteger = Number.isInteger(Number(data.factor));
+
                 if (!isInteger) {
                     return {
                         status: 400,
@@ -137,16 +139,35 @@ export class ProductPresentationService {
                 }
             }
 
+            const wantsToUpdateImage =
+                Object.prototype.hasOwnProperty.call(data, 'imageUrl') ||
+                Object.prototype.hasOwnProperty.call(data, 'imagePublicId');
+
+            const oldImageUrl = presentation.imageUrl || null;
+            const oldImagePublicId = presentation.imagePublicId || null;
+
+            const updateData: Record<string, any> = {};
+            if (data.name !== undefined) updateData.name = data.name;
+            if (data.factor !== undefined) updateData.factor = data.factor;
+            if (data.barCode !== undefined) updateData.barCode = data.barCode;
+            if (data.price !== undefined) updateData.price = data.price;
+            if (Object.prototype.hasOwnProperty.call(data, 'imageUrl')) updateData.imageUrl = data.imageUrl;
+            if (Object.prototype.hasOwnProperty.call(data, 'imagePublicId')) updateData.imagePublicId = data.imagePublicId;
+
             // B. Actualizar
             const updated = await prisma.productPresentation.update({
                 where: { id },
-                data: {
-                    name: data.name,
-                    factor: data.factor,
-                    barCode: data.barCode,
-                    price: data.price
-                }
+                data: updateData
             });
+
+            if (wantsToUpdateImage) {
+                cleanupReplacedCloudinaryImage(
+                    oldImageUrl,
+                    oldImagePublicId,
+                    updated.imageUrl,
+                    updated.imagePublicId
+                );
+            }
 
             return {
                 message: 'Presentación actualizada',
@@ -211,6 +232,15 @@ export class ProductPresentationService {
                 // === ESCENARIO B: HARD DELETE (Físico) ===
 
                 await prisma.productPresentation.delete({ where: { id } });
+
+                if (presentation.imageUrl) {
+                    cleanupReplacedCloudinaryImage(
+                        presentation.imageUrl,
+                        presentation.imagePublicId,
+                        null,
+                        null
+                    );
+                }
 
                 return {
                     message: 'Presentación eliminada permanentemente',
