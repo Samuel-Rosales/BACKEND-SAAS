@@ -62,7 +62,17 @@ export class CommissionReportService {
                 }
             }
 
-            // 3. Filtro base de ventas
+            // 3. Consultar configuración activa de gerente global de tienda (para no duplicarle comisión directa por factura)
+            const businessConfig = await prisma.business.findUnique({
+                where: { id: businessId },
+                select: { enableManagerCommission: true, managerMemberId: true }
+            });
+            const activeManagerMemberId =
+                businessConfig?.enableManagerCommission && businessConfig?.managerMemberId
+                    ? businessConfig.managerMemberId
+                    : null;
+
+            // Filtro base de ventas
             const whereClause: any = {
                 businessId,
                 status: { not: 'CANCELLED' }
@@ -131,24 +141,33 @@ export class CommissionReportService {
                 // Cálculo de Notas de Crédito / Devoluciones
                 const refunds = (sale.creditNotes || []).reduce((acc, cn) => acc + (Number(cn.totalAmount) || 0), 0);
 
-                // Porcentaje de comisión: prioridad al snapshot de la venta, fallback al miembro
-                const memberConfigPct = Number(sale.member?.commissionPercentage) || 0;
-                const commissionPct = sale.commissionPercentage !== null && sale.commissionPercentage !== undefined
-                    ? Number(sale.commissionPercentage)
-                    : memberConfigPct;
+                const isSellerGlobalManager = Boolean(
+                    (sale.managerMemberId && sale.memberId === sale.managerMemberId) ||
+                    (activeManagerMemberId && sale.memberId === activeManagerMemberId)
+                );
 
-                // Monto de comisión vendedor directo: prioridad al snapshot, fallback al cálculo proporcional sobre base neta ajustada
+                // Porcentaje de comisión vendedor directo (suprimido si el vendedor es el Gerente Global)
+                const memberConfigPct = Number(sale.member?.commissionPercentage) || 0;
+                const commissionPct = isSellerGlobalManager
+                    ? 0
+                    : (sale.commissionPercentage !== null && sale.commissionPercentage !== undefined
+                        ? Number(sale.commissionPercentage)
+                        : memberConfigPct);
+
+                // Monto de comisión vendedor directo: prioridad al snapshot, fallback solo para cajeros/vendedores que no son el Gerente Global
                 const adjustedNetBase = Math.max(0, netBase - refunds);
                 let commissionEarned = 0;
-                if (sale.commissionAmount !== null && sale.commissionAmount !== undefined) {
-                    commissionEarned = Number(sale.commissionAmount);
-                    if (refunds > 0 && netBase > 0) {
-                        // Ajustar si hubo devolución posterior
-                        const refundRatio = Math.min(1, refunds / netBase);
-                        commissionEarned = Number((commissionEarned * (1 - refundRatio)).toFixed(2));
+                if (!isSellerGlobalManager) {
+                    if (sale.commissionAmount !== null && sale.commissionAmount !== undefined) {
+                        commissionEarned = Number(sale.commissionAmount);
+                        if (refunds > 0 && netBase > 0) {
+                            // Ajustar si hubo devolución posterior
+                            const refundRatio = Math.min(1, refunds / netBase);
+                            commissionEarned = Number((commissionEarned * (1 - refundRatio)).toFixed(2));
+                        }
+                    } else if (commissionPct > 0) {
+                        commissionEarned = Number(((adjustedNetBase * commissionPct) / 100).toFixed(2));
                     }
-                } else if (commissionPct > 0) {
-                    commissionEarned = Number(((adjustedNetBase * commissionPct) / 100).toFixed(2));
                 }
 
                 // Comisión Gerencial Global (Override de Tienda)
@@ -170,30 +189,32 @@ export class CommissionReportService {
                 globalTotalCommissions += (commissionEarned + managerCommissionEarned);
                 globalTotalRefunds += refunds;
 
-                // Acumulador por vendedor directo
-                const mId = sale.memberId;
-                if (!membersMap.has(mId)) {
-                    membersMap.set(mId, {
-                        memberId: mId,
-                        userId: sale.member.userId,
-                        name: sale.member.user.name,
-                        ci: sale.member.user.ci,
-                        roleName: sale.member.role.name,
-                        configuredCommissionPct: memberConfigPct,
-                        totalInvoices: 0,
-                        totalSalesGross: 0,
-                        totalSalesNetBase: 0,
-                        totalCommissionEarned: 0,
-                        totalRefunds: 0
-                    });
-                }
+                // Acumulador por vendedor directo (solo para cajeros/vendedores, nunca tarjeta duplicada del Gerente Global)
+                if (!isSellerGlobalManager) {
+                    const mId = sale.memberId;
+                    if (!membersMap.has(mId)) {
+                        membersMap.set(mId, {
+                            memberId: mId,
+                            userId: sale.member.userId,
+                            name: sale.member.user.name,
+                            ci: sale.member.user.ci,
+                            roleName: sale.member.role.name,
+                            configuredCommissionPct: memberConfigPct,
+                            totalInvoices: 0,
+                            totalSalesGross: 0,
+                            totalSalesNetBase: 0,
+                            totalCommissionEarned: 0,
+                            totalRefunds: 0
+                        });
+                    }
 
-                const memberStats = membersMap.get(mId)!;
-                memberStats.totalInvoices += 1;
-                memberStats.totalSalesGross += totalAmount;
-                memberStats.totalSalesNetBase += adjustedNetBase;
-                memberStats.totalCommissionEarned += commissionEarned;
-                memberStats.totalRefunds += refunds;
+                    const memberStats = membersMap.get(mId)!;
+                    memberStats.totalInvoices += 1;
+                    memberStats.totalSalesGross += totalAmount;
+                    memberStats.totalSalesNetBase += adjustedNetBase;
+                    memberStats.totalCommissionEarned += commissionEarned;
+                    memberStats.totalRefunds += refunds;
+                }
 
                 // Acumulador por Gerente (Comisión Global de Tienda)
                 if (sale.managerMember && sale.managerMemberId) {
