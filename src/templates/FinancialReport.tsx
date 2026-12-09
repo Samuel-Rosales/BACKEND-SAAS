@@ -6,6 +6,12 @@ const logoPath = path.resolve(__dirname, '../assets/logo.png');
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
+interface ProductInvoiceRef {
+    saleId: number;
+    receiptNumber: number;
+    fiscalInvoiceNumber?: string | null;
+}
+
 interface ProductMarginItem {
     productId: number;
     productName: string;
@@ -16,7 +22,7 @@ interface ProductMarginItem {
     realProfit: number;
     configuredMargin: number;
     realMargin: number;
-    marginDeviation: number;
+    invoices?: ProductInvoiceRef[];
 }
 
 interface FinancialOverview {
@@ -270,15 +276,15 @@ const styles = StyleSheet.create({
     },
 
     // Product columns — flex-based
-    colProdName:   { flex: 3.0 },
-    colProdCat:    { flex: 1.8 },
-    colProdUnits:  { flex: 1.0, textAlign: 'center' },
-    colProdRev:    { flex: 1.5, textAlign: 'right' },
-    colProdCost:   { flex: 1.5, textAlign: 'right' },
-    colProdProfit: { flex: 1.5, textAlign: 'right' },
-    colProdCfg:    { flex: 1.2, textAlign: 'right' },
-    colProdReal:   { flex: 1.2, textAlign: 'right' },
-    colProdDev:    { flex: 1.2, textAlign: 'right' },
+    colProdName:     { flex: 2.5 },
+    colProdCat:      { flex: 1.4 },
+    colProdUnits:    { flex: 0.9, textAlign: 'center' },
+    colProdRev:      { flex: 1.4, textAlign: 'right' },
+    colProdCost:     { flex: 1.4, textAlign: 'right' },
+    colProdProfit:   { flex: 1.4, textAlign: 'right' },
+    colProdCfg:      { flex: 1.1, textAlign: 'right' },
+    colProdReal:     { flex: 1.1, textAlign: 'right' },
+    colProdInvoices: { flex: 2.3, textAlign: 'left' },
 
     // Footer
     footer: {
@@ -478,24 +484,33 @@ const FinancialReport = ({
                                 <Text style={[styles.tableHeadCell, styles.colProdProfit, { textAlign: 'right' }]}>Ganancia</Text>
                                 <Text style={[styles.tableHeadCell, styles.colProdCfg, { textAlign: 'right' }]}>M. Cfg.</Text>
                                 <Text style={[styles.tableHeadCell, styles.colProdReal, { textAlign: 'right' }]}>M. Real</Text>
-                                <Text style={[styles.tableHeadCell, styles.colProdDev, { textAlign: 'right' }]}>Desv.</Text>
+                                <Text style={[styles.tableHeadCell, styles.colProdInvoices]}>Facturas</Text>
                             </View>
 
-                            {products.map((p, i) => (
-                                <View style={i % 2 === 0 ? styles.tableRow : styles.tableRowAlt} key={p.productId}>
-                                    <Text style={[styles.tableCell, styles.colProdName]}>{p.productName}</Text>
-                                    <Text style={[styles.tableCell, styles.colProdCat]}>{p.categoryName}</Text>
-                                    <Text style={[styles.tableCell, styles.colProdUnits]}>{p.unitsSold}</Text>
-                                    <Text style={[styles.tableCell, styles.colProdRev]}>{usd(p.totalRevenue)}</Text>
-                                    <Text style={[styles.tableCell, styles.colProdCost]}>{usd(p.totalCost)}</Text>
-                                    <Text style={[styles.tableCell, styles.colProdProfit, { color: p.realProfit >= 0 ? C.green : C.red, fontFamily: 'Helvetica-Bold' }]}>{usd(p.realProfit)}</Text>
-                                    <Text style={[styles.tableCell, styles.colProdCfg]}>{pct(p.configuredMargin)}</Text>
-                                    <Text style={[styles.tableCell, styles.colProdReal, { color: p.realMargin >= 0 ? C.green : C.red, fontFamily: 'Helvetica-Bold' }]}>{pct(p.realMargin)}</Text>
-                                    <Text style={[styles.tableCellLast, styles.colProdDev, { color: p.marginDeviation >= 0 ? C.green : C.red, fontFamily: 'Helvetica-Bold' }]}>
-                                        {p.marginDeviation > 0 ? '+' : ''}{pct(p.marginDeviation)}
-                                    </Text>
-                                </View>
-                            ))}
+                            {products.map((p, i) => {
+                                const invList = Array.isArray(p.invoices) ? p.invoices : [];
+                                const shownInvoices = invList
+                                    .slice(0, 8)
+                                    .map((inv) => `#${String(inv.receiptNumber).padStart(5, '0')}`)
+                                    .join(', ');
+                                const extraInvoices = invList.length > 8 ? ` (+${invList.length - 8})` : '';
+
+                                return (
+                                    <View style={i % 2 === 0 ? styles.tableRow : styles.tableRowAlt} key={p.productId}>
+                                        <Text style={[styles.tableCell, styles.colProdName]}>{p.productName}</Text>
+                                        <Text style={[styles.tableCell, styles.colProdCat]}>{p.categoryName}</Text>
+                                        <Text style={[styles.tableCell, styles.colProdUnits]}>{p.unitsSold}</Text>
+                                        <Text style={[styles.tableCell, styles.colProdRev]}>{usd(p.totalRevenue)}</Text>
+                                        <Text style={[styles.tableCell, styles.colProdCost]}>{usd(p.totalCost)}</Text>
+                                        <Text style={[styles.tableCell, styles.colProdProfit, { color: p.realProfit >= 0 ? C.green : C.red, fontFamily: 'Helvetica-Bold' }]}>{usd(p.realProfit)}</Text>
+                                        <Text style={[styles.tableCell, styles.colProdCfg]}>{pct(p.configuredMargin)}</Text>
+                                        <Text style={[styles.tableCell, styles.colProdReal, { color: p.realMargin >= 0 ? C.green : C.red, fontFamily: 'Helvetica-Bold' }]}>{pct(p.realMargin)}</Text>
+                                        <Text style={[styles.tableCellLast, styles.colProdInvoices, { color: C.neutral }]}>
+                                            {invList.length > 0 ? `${shownInvoices}${extraInvoices}` : '—'}
+                                        </Text>
+                                    </View>
+                                );
+                            })}
 
                             {/* Totals row */}
                             <View style={styles.tableTotalRow}>
@@ -509,7 +524,7 @@ const FinancialReport = ({
                                 <Text style={[styles.tableTotalCell, styles.colProdProfit, { color: prodTotalProfit >= 0 ? C.green : C.red }]}>{usd(prodTotalProfit)}</Text>
                                 <Text style={[styles.tableTotalCell, styles.colProdCfg]}></Text>
                                 <Text style={[styles.tableTotalCell, styles.colProdReal]}></Text>
-                                <Text style={[styles.tableTotalCellLast, styles.colProdDev]}></Text>
+                                <Text style={[styles.tableTotalCellLast, styles.colProdInvoices]}></Text>
                             </View>
                         </View>
                     </>

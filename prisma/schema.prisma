@@ -522,12 +522,14 @@ model ProductComponent {
 }
 
 model ProductPresentation {
-  id        Int     @id @default(autoincrement())
-  productId Int
-  name      String // "Caja x12"
-  factor    Decimal @db.Decimal(18, 6)
-  barCode   String?
-  price     Decimal @db.Decimal(15, 2)
+  id            Int     @id @default(autoincrement())
+  productId     Int
+  name          String // "Caja x12"
+  factor        Decimal @db.Decimal(18, 6)
+  barCode       String?
+  price         Decimal @db.Decimal(15, 2)
+  imageUrl      String?
+  imagePublicId String?
 
   isActive Boolean @default(true) // <--- NUEVO: Para Soft Delete
   purchaseOrderItems PurchaseOrderItem[]

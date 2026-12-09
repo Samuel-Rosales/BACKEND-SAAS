@@ -1135,7 +1135,7 @@ export class SaleService {
                                 select: { name: true, sku: true, imageUrl: true, category: true, tax: true }
                             },
                             productPresentation: {
-                                select: { name: true, factor: true }
+                                select: { name: true, factor: true, imageUrl: true }
                             },
                             // TRAZABILIDAD: ¿De qué lotes salió este ítem?
                             lotAllocations: {
@@ -1223,7 +1223,7 @@ export class SaleService {
                         productId: item.productId,
                         name: displayName,
                         sku: item.product?.sku,
-                        imageUrl: item.product?.imageUrl || null,
+                        imageUrl: item.productPresentation?.imageUrl || item.product?.imageUrl || null,
                         quantity: Number(item.quantity),
                         price: Number(item.unitPrice), // Precio unitario al momento de la venta
                         salePrice: Number(item.unitPrice),

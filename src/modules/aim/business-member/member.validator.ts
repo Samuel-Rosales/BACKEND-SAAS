@@ -54,6 +54,15 @@ export class MemberValidator {
 
   public validateUpdate: ValidationChain[] = [
     param('id').isInt().toInt().withMessage('ID inválido'),
+    body('name')
+      .optional()
+      .trim()
+      .notEmpty()
+      .withMessage('El nombre no puede estar vacío')
+      .isString()
+      .withMessage('El nombre debe ser texto')
+      .isLength({ min: 2, max: 120 })
+      .withMessage('El nombre debe tener entre 2 y 120 caracteres'),
     body('roleId')
       .optional()
       .isInt()

@@ -26,7 +26,17 @@ export class ProductPresentationValidator {
     body('price')
       .optional()
       .isFloat({ min: 0 }).withMessage('El precio no puede ser negativo')
-      .toFloat()
+      .toFloat(),
+
+    body('imageUrl')
+      .optional({ nullable: true })
+      .custom((v) => v === null || (typeof v === 'string' && v.length <= 1000))
+      .withMessage('La URL de imagen es inválida'),
+
+    body('imagePublicId')
+      .optional({ nullable: true })
+      .custom((v) => v === null || (typeof v === 'string' && v.length <= 255))
+      .withMessage('El ID de imagen es inválido')
   ];
 
   public validateUpdate: ValidationChain[] = [
@@ -50,7 +60,15 @@ export class ProductPresentationValidator {
     body('price')
       .optional()
       .isFloat({ min: 0 }).withMessage('El precio no puede ser negativo')
-      .toFloat()
+      .toFloat(),
+    body('imageUrl')
+      .optional({ nullable: true })
+      .custom((v) => v === null || (typeof v === 'string' && v.length <= 1000))
+      .withMessage('La URL de imagen es inválida'),
+    body('imagePublicId')
+      .optional({ nullable: true })
+      .custom((v) => v === null || (typeof v === 'string' && v.length <= 255))
+      .withMessage('El ID de imagen es inválido')
   ];
 
   public validateList: ValidationChain[] = [

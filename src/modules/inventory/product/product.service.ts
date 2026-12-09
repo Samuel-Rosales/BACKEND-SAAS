@@ -1,7 +1,7 @@
 import { prisma } from '@/configs';
 import { CreateProductInterface, DepotInterface, StockLotInterface, UpdateProductInterface, BatchImportDTO } from './interfaces';
 import { ProductType, Prisma } from '@prisma/client';
-import { BusinessError, calculatePriceWithMarkup, updateRecursiveRecipeCosts } from '@/utils';
+import { BusinessError, calculatePriceWithMarkup, updateRecursiveRecipeCosts, cleanupReplacedCloudinaryImage } from '@/utils';
 import { Decimal } from '@prisma/client/runtime/client';
 import { v2 as cloudinary } from 'cloudinary';
 
@@ -483,6 +483,8 @@ export class ProductService {
                             ...baseItem,
                             name: `${baseItem.name} - ${p.name}`,
                             sku: p.barCode || baseItem.sku,
+                            imageUrl: p.imageUrl || baseItem.imageUrl || null,
+                            imagePublicId: p.imagePublicId || baseItem.imagePublicId || null,
                             salePrice: new Decimal(p.price).toNumber(),
                             presentations: [
                                 {
@@ -953,26 +955,12 @@ export class ProductService {
             // FASE DE LIMPIEZA CLOUDINARY (NO BLOQUEANTE) 🧹
             // =================================================================
             if (wantsToUpdateImage) {
-                const newImageUrl = updatedProduct.imageUrl || null;
-                const newImagePublicId = updatedProduct.imagePublicId || null;
-
-                const imageChanged = oldImageUrl !== newImageUrl;
-
-                if (imageChanged && oldImageUrl) {
-                    const cfg = this.getCloudinaryConfig();
-
-                    // Solo borramos si Cloudinary está configurado y la imagen anterior
-                    // pertenece a este cloud.
-                    if (cfg && oldImageUrl.includes(`res.cloudinary.com/${cfg.cloudName}/`)) {
-                        const publicIdToDelete =
-                            oldImagePublicId || this.extractCloudinaryPublicIdFromUrl(oldImageUrl, cfg.cloudName);
-
-                        if (publicIdToDelete && publicIdToDelete !== newImagePublicId) {
-                            this.deleteCloudinaryAssetIfPossible(publicIdToDelete)
-                                .catch((e) => console.error('Cloudinary delete failed:', e));
-                        }
-                    }
-                }
+                cleanupReplacedCloudinaryImage(
+                    oldImageUrl,
+                    oldImagePublicId,
+                    updatedProduct.imageUrl,
+                    updatedProduct.imagePublicId
+                );
             }
 
             // =================================================================

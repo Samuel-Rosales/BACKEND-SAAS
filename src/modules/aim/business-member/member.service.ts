@@ -179,6 +179,18 @@ export class MemberService {
 
     async update(businessId: number, memberId: number, data: UpdateMemberInterface) {
         try {
+            const existingMember = await prisma.businessMember.findFirst({
+                where: { id: memberId, businessId },
+                include: {
+                    role: { select: { id: true, code: true, name: true } },
+                    user: { select: { id: true, name: true, ci: true, isSuperAdmin: true } },
+                },
+            });
+
+            if (!existingMember) {
+                return { message: 'Empleado no encontrado.', status: 404, data: null };
+            }
+
             if (data.commissionPercentage !== undefined && Number(data.commissionPercentage) > 0) {
                 const subscription = await prisma.subscription.findUnique({
                     where: { businessId },
@@ -199,9 +211,25 @@ export class MemberService {
                 }
             }
 
-            const updatePayload: UpdateMemberInterface = { ...data };
-            if (updatePayload.roleId !== undefined) {
-                const resolvedRoleId = await roleService.resolveStoreRoleId(businessId, updatePayload.roleId);
+            const trimmedName = typeof data.name === 'string' ? data.name.trim() : undefined;
+            if (trimmedName !== undefined && (existingMember.role?.code === 'OWNER' || existingMember.user?.isSuperAdmin)) {
+                return {
+                    status: 403,
+                    message: 'No puedes modificar el nombre de un Dueño o Super Administrador desde empleados.',
+                    data: null
+                };
+            }
+
+            const memberUpdatePayload: {
+                roleId?: number;
+                isActive?: boolean;
+                commissionPercentage?: number;
+            } = {};
+            if (data.isActive !== undefined) memberUpdatePayload.isActive = data.isActive;
+            if (data.commissionPercentage !== undefined) memberUpdatePayload.commissionPercentage = data.commissionPercentage;
+
+            if (data.roleId !== undefined) {
+                const resolvedRoleId = await roleService.resolveStoreRoleId(businessId, data.roleId);
                 if (!resolvedRoleId) {
                     return {
                         message: 'El rol seleccionado no es válido para esta empresa.',
@@ -209,25 +237,37 @@ export class MemberService {
                         data: null
                     };
                 }
-                updatePayload.roleId = resolvedRoleId;
+                memberUpdatePayload.roleId = resolvedRoleId;
             }
 
-            const updatedMember = await prisma.businessMember.update({
-                where: { id: memberId, businessId },
-                data: updatePayload
+            const member = await prisma.$transaction(async (tx) => {
+                if (trimmedName && trimmedName !== existingMember.user.name) {
+                    await tx.user.update({
+                        where: { id: existingMember.userId },
+                        data: { name: trimmedName },
+                    });
+                }
+
+                await tx.businessMember.update({
+                    where: { id: memberId },
+                    data: memberUpdatePayload,
+                });
+
+                return tx.businessMember.findUnique({
+                    where: { id: memberId },
+                    include: {
+                        role: true,
+                        user: { select: { id: true, name: true, ci: true } },
+                    },
+                });
             });
 
             permissionCache.invalidate(`member:${memberId}`);
 
-            const member = await prisma.businessMember.findUnique({
-                where: { id: memberId },
-                include: { role: true, user: true }
-            });
-
             return {
                 message: 'Miembro actualizado exitosamente',
                 status: 200,
-                data: member ?? updatedMember
+                data: member
             };
         } catch (error) {
             console.error('Error al actualizar el miembro:', error);

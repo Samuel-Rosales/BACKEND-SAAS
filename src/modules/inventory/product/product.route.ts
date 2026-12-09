@@ -13,10 +13,10 @@ const validator = new ProductValidator();
 router.use(authMiddleware);
 
 // Cloudinary: firma para subida directa (cliente -> Cloudinary)
-router.get('/cloudinary/signature', requireBusinessPermission('PRODUCTS_WRITE'), controller.getCloudinarySignature);
+router.get('/cloudinary/signature', requireBusinessPermission(['PRODUCTS_WRITE', 'PRESENTATIONS_WRITE']), controller.getCloudinarySignature);
 
 // Cloudinary: cleanup de imagen subida pero no guardada
-router.post('/cloudinary/delete', requireBusinessPermission('PRODUCTS_WRITE'), controller.deleteCloudinaryImage);
+router.post('/cloudinary/delete', requireBusinessPermission(['PRODUCTS_WRITE', 'PRESENTATIONS_WRITE']), controller.deleteCloudinaryImage);
 
 router.post(
   '/', 

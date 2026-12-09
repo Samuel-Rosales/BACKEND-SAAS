@@ -5,3 +5,4 @@ export * from './calculate-price-margin.util';
 export * from './inventory.util';
 export * from './compute-client-debt.util';
 export * from './authorization.util';
+export * from './cloudinary.util';
