@@ -476,7 +476,17 @@ export class FinancialReportService {
                         SUM(si.quantity * COALESCE(pp.factor, 1))::numeric as "unitsSold",
                         SUM(si."subTotal")::numeric as "totalRevenue",
                         SUM(si.quantity * COALESCE(pp.factor, 1) * p."costPrice")::numeric as "totalCost",
-                        p."profitMargin"::numeric as "configuredMargin"
+                        p."profitMargin"::numeric as "configuredMargin",
+                        COALESCE(
+                            JSON_AGG(
+                                DISTINCT JSONB_BUILD_OBJECT(
+                                    'saleId', s.id,
+                                    'receiptNumber', s."receiptNumber",
+                                    'fiscalInvoiceNumber', s."fiscalInvoiceNumber"
+                                )
+                            ),
+                            '[]'::json
+                        ) as "invoices"
                     FROM "SaleItem" si
                     INNER JOIN "Sale" s ON si."saleId" = s.id
                     INNER JOIN "Product" p ON si."productId" = p.id
@@ -523,10 +533,19 @@ export class FinancialReportService {
                 const totalRevenue = Number(p.totalRevenue || 0);
                 const totalCost = Number(p.totalCost || 0);
                 const realProfit = totalRevenue - totalCost;
-                
+
                 const configuredMargin = Number(p.configuredMargin || 0) * 100; // stored as e.g. 0.3000
                 const realMargin = totalRevenue > 0 ? (realProfit / totalRevenue) * 100 : 0;
-                const marginDeviation = realMargin - configuredMargin;
+
+                const rawInvoices = Array.isArray(p.invoices) ? p.invoices : [];
+                const invoices = rawInvoices
+                    .map((inv: any) => ({
+                        saleId: Number(inv.saleId),
+                        receiptNumber: Number(inv.receiptNumber),
+                        fiscalInvoiceNumber: inv.fiscalInvoiceNumber ? String(inv.fiscalInvoiceNumber) : null,
+                    }))
+                    .filter((inv: any) => Number.isFinite(inv.saleId) && Number.isFinite(inv.receiptNumber))
+                    .sort((a: any, b: any) => a.receiptNumber - b.receiptNumber);
 
                 return {
                     productId: Number(p.productId),
@@ -538,7 +557,7 @@ export class FinancialReportService {
                     realProfit,
                     configuredMargin: Math.round(configuredMargin * 100) / 100,
                     realMargin: Math.round(realMargin * 100) / 100,
-                    marginDeviation: Math.round(marginDeviation * 100) / 100
+                    invoices,
                 };
             });
 
