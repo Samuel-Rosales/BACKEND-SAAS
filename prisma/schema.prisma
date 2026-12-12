@@ -184,6 +184,7 @@ model Business {
   // POLÍTICA GLOBAL
   defaultCreditLimit Decimal @default(100) @db.Decimal(15, 2) // Ej: Todos nacen con $100
   enableGlobalCredit Boolean @default(true) // Interruptor general
+  enableSimpleCredit Boolean @default(false) // false = Crédito Compuesto (cuotas/fechas/inicial), true = Crédito Sencillo (directo sin preguntas)
   enableLateFee      Boolean @default(false) // Recargo por mora en cuotas vencidas
   lateFeePercentage  Decimal @default(10.00) @db.Decimal(5, 2) // Porcentaje de mora (ej: 10%)
   enableCreditPriceSurcharge Boolean @default(false) // Recargo de precio en ventas a crédito (10% o 20%)

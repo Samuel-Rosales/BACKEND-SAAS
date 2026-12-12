@@ -77,6 +77,10 @@ export class BusinessValidator {
       .optional()
       .isBoolean().withMessage('El campo habilitar crédito debe ser verdadero o falso'),
 
+    body('enableSimpleCredit')
+      .optional()
+      .isBoolean().withMessage('El campo modalidad de crédito sencillo debe ser verdadero o falso'),
+
     body('defaultCreditLimit')
       .optional()
       .isFloat({ min: 0 }).withMessage('El límite de crédito no puede ser negativo')

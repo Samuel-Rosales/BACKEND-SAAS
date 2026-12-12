@@ -417,15 +417,27 @@ export class SaleService {
                 }
             }
             // B. Caso CRÉDITO (CREDIT)
-            else if (data.condition === Conditions.CREDIT) {
+            let effectiveInstallments = data.installments ? [...data.installments] : [];
+            if (data.condition === Conditions.CREDIT) {
                 // Si el pago cubre todo, no tiene sentido hacer venta a crédito
                 if (remainingBalance.lte(0.01)) {
                     throw new BusinessError('No puedes generar una venta a credito si ya lo estan cancelando por completo.', 400);
-                } else if (!data.installments || data.installments.length === 0) {
-                    throw new BusinessError('No puedes generar una venta a credito si ya lo estan cancelando por completo.', 400);
+                } else if (effectiveInstallments.length === 0) {
+                    if ((business as any).enableSimpleCredit) {
+                        const fallbackDue = data.paymentDueDate
+                            ? new Date(data.paymentDueDate)
+                            : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+                        effectiveInstallments = [{
+                            number: 1,
+                            amount: remainingBalance,
+                            dueDate: fallbackDue.toISOString(),
+                        }];
+                    } else {
+                        throw new BusinessError('No puedes generar una venta a credito si ya lo estan cancelando por completo.', 400);
+                    }
                 } else {
                     // Validar que las cuotas coincidan con la deuda pendiente
-                    const totalInstallments = data.installments.reduce(
+                    const totalInstallments = effectiveInstallments.reduce(
                         (acc, curr) => acc.add(new Decimal(curr.amount)),
                         new Decimal(0)
                     );
@@ -583,11 +595,11 @@ export class SaleService {
                     }
                 });
 
-                if (data.condition === Conditions.CREDIT && data.installments) {
+                if (data.condition === Conditions.CREDIT && effectiveInstallments.length > 0) {
 
                     let moneyDistributor = new Decimal(totalPaidFinal); // Dinero disponible para abonar
 
-                    for (const inst of data.installments) {
+                    for (const inst of effectiveInstallments) {
 
                         const quotaAmount = new Decimal(inst.amount);
                         let amountToPayNow = new Decimal(0);
