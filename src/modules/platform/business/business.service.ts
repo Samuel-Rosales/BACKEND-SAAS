@@ -432,6 +432,7 @@ export class BusinessService {
 
   async updatePolicies(businessId: number, userId: number, data: { 
     enableGlobalCredit?: boolean;
+    enableSimpleCredit?: boolean;
     defaultCreditLimit?: number;
     enableManagerCommission?: boolean;
     managerCommissionPercentage?: number;
@@ -462,6 +463,7 @@ export class BusinessService {
 
       const updateData: any = {};
       if (data.enableGlobalCredit !== undefined) updateData.enableGlobalCredit = data.enableGlobalCredit;
+      if (data.enableSimpleCredit !== undefined) updateData.enableSimpleCredit = data.enableSimpleCredit;
       if (data.defaultCreditLimit !== undefined) updateData.defaultCreditLimit = data.defaultCreditLimit;
       if (data.enableManagerCommission !== undefined) updateData.enableManagerCommission = data.enableManagerCommission;
       if (data.managerCommissionPercentage !== undefined) updateData.managerCommissionPercentage = data.managerCommissionPercentage;
@@ -483,6 +485,7 @@ export class BusinessService {
         status: 200,
         data: {
             enableGlobalCredit: updated.enableGlobalCredit,
+            enableSimpleCredit: updated.enableSimpleCredit ?? false,
             defaultCreditLimit: updated.defaultCreditLimit.toNumber(),
             enableManagerCommission: updated.enableManagerCommission,
             managerCommissionPercentage: Number(updated.managerCommissionPercentage),
@@ -685,6 +688,7 @@ export class BusinessService {
           },
           policies: {
               enableGlobalCredit: business.enableGlobalCredit,
+              enableSimpleCredit: (business as any).enableSimpleCredit ?? false,
               defaultCreditLimit: business.defaultCreditLimit.toNumber(),
               enableManagerCommission: business.enableManagerCommission,
               managerCommissionPercentage: business.managerCommissionPercentage ? business.managerCommissionPercentage.toNumber() : 0,
