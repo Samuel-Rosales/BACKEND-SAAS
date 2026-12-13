@@ -88,5 +88,14 @@ router.patch(
   controller.updateLabelConfig
 );
 
+// F. Actualizar Configuración Contable, Fiscal, Nómina y Proyecciones (Opcional)
+router.patch(
+  '/:id/accounting-config',
+  requireBusinessPermission('BUSINESS_SETTINGS_EDIT'),
+  validator.validateId,
+  handleValidationErrors,
+  controller.updateAccountingConfig
+);
+
 export const BusinessRoute = router;
 export default router;

@@ -30,4 +30,11 @@ router.get(
     controller.generateReportPDF
 );
 
+// GET /api/v1/report/financial/advanced
+router.get(
+    '/advanced',
+    requireBusinessPermission('REPORTS_FINANCIAL_VIEW'),
+    controller.getAdvanced
+);
+
 export const FinancialReportRoute = router;

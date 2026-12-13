@@ -704,7 +704,8 @@ export class BusinessService {
               endDate: business.subscription.endDate
           } : null,
           ticketConfig: business.ticketConfig || null,
-          labelConfig: business.labelConfig || null
+          labelConfig: business.labelConfig || null,
+          accountingConfig: business.accountingConfig || null
       };
 
       return {
@@ -762,6 +763,29 @@ export class BusinessService {
     } catch (error) {
       console.error('Error al actualizar diseño de etiquetas:', error);
       return { status: 500, message: 'Error interno al actualizar diseño de etiquetas', data: null };
+    }
+  }
+
+  async updateAccountingConfig(businessId: number, userId: number, accountingConfig: any) {
+    try {
+      const access = await this.verifyAccess(businessId, userId, { permission: 'BUSINESS_SETTINGS_EDIT' });
+      if (access.status !== 200) return access;
+
+      const updated = await prisma.business.update({
+        where: { id: businessId },
+        data: {
+          accountingConfig: accountingConfig
+        }
+      });
+
+      return {
+        status: 200,
+        message: 'Configuración contable y financiera actualizada exitosamente',
+        data: updated.accountingConfig
+      };
+    } catch (error) {
+      console.error('Error al actualizar configuración contable:', error);
+      return { status: 500, message: 'Error interno al actualizar configuración contable', data: null };
     }
   }
 
