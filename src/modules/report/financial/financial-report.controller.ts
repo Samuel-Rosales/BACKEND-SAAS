@@ -1,11 +1,13 @@
 import React from 'react';
-import { FinancialReportService } from './financial-report.service';
+import { FinancialReportService, resolveDateRange } from './financial-report.service';
+import { AdvancedFinancialService } from './advanced-financial.service';
 import { Request, Response } from 'express';
 import { renderToStream } from '@react-pdf/renderer';
 import { Readable } from 'stream';
 import FinancialReport from '@/templates/FinancialReport';
 
 const financialService = new FinancialReportService();
+const advancedFinancialService = new AdvancedFinancialService();
 
 export class FinancialReportController {
 
@@ -123,6 +125,32 @@ export class FinancialReportController {
         } catch (error) {
             console.error('Error generando PDF financiero:', error);
             return res.status(500).json({ error: 'Error interno al generar PDF financiero' });
+        }
+    };
+
+    getAdvanced = async (req: Request, res: Response) => {
+        const { businessId } = req.user;
+        const fromDate = req.query.fromDate as string | undefined;
+        const toDate = req.query.toDate as string | undefined;
+        const tzOffset = req.query.tzOffset === undefined ? undefined : Number(req.query.tzOffset);
+
+        if (!businessId) {
+            return res.status(400).json({ message: 'Falta el header x-business-id' });
+        }
+
+        try {
+            const range = resolveDateRange({ fromDate, toDate, tzOffset });
+            const result = await advancedFinancialService.getAdvancedReport(businessId, range);
+            if (result.status !== 200) {
+                return res.status(result.status).json({ error: result.message });
+            }
+            return res.status(200).json({
+                message: result.message,
+                data: result.data,
+            });
+        } catch (error) {
+            console.error('Error en FinancialReportController.getAdvanced:', error);
+            return res.status(500).json({ error: 'Error interno al calcular reporte contable avanzado' });
         }
     };
 }

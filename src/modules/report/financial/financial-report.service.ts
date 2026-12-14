@@ -30,7 +30,7 @@ const getLocalMonthRangeUtc = (baseDateUtc: Date, tzOffsetMinutes: number, month
     return { start: new Date(startUtcMs), end: new Date(endUtcMs) };
 };
 
-const resolveDateRange = (range?: DateRangeQuery) => {
+export const resolveDateRange = (range?: DateRangeQuery) => {
     const now = new Date();
     const tzOffsetMinutes = (() => {
         if (!range || range.tzOffset === null || range.tzOffset === undefined) {
