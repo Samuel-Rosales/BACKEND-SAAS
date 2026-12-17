@@ -1643,6 +1643,12 @@ export class SaleService {
                     status: {
                         not: 'CANCELLED'
                     },
+                    remainingBalance: {
+                        gt: 0
+                    },
+                    paymentStatus: {
+                        not: 'PAID'
+                    },
                     ...searchFilter,
                 },
                 select: {
