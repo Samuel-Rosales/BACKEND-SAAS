@@ -21,6 +21,14 @@ export class MemberValidator {
       .isString()
       .withMessage('El nombre debe ser texto'),
 
+    // 3. CONTRASEÑA (Opcional; si no se envía, se usa la cédula)
+    body('password')
+      .optional({ checkFalsy: true })
+      .isString()
+      .withMessage('La contraseña debe ser texto')
+      .isLength({ min: 4 })
+      .withMessage('La contraseña debe tener al menos 4 caracteres'),
+
     // 4. ROL
     body('roleId')
       .notEmpty()

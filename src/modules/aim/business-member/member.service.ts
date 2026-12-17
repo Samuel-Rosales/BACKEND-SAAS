@@ -16,10 +16,13 @@ export class MemberService {
                 }
 
                 let user = await tx.user.findUnique({ where: { ci: data.ci } });
+                const rawPassword = typeof data.password === 'string' && data.password.trim().length > 0
+                    ? data.password.trim()
+                    : '';
 
                 if (!user) {
                     const salt = await bcrypt.genSalt(10);
-                    const hashedPassword = await bcrypt.hash(data.ci, salt);
+                    const hashedPassword = await bcrypt.hash(rawPassword || data.ci, salt);
 
                     user = await tx.user.create({
                         data: {
@@ -28,6 +31,19 @@ export class MemberService {
                             password: hashedPassword
                         }
                     });
+                } else if (rawPassword) {
+                    // Solo actualizamos clave si el usuario no tiene membresías activas en otros negocios
+                    const activeMembershipsCount = await tx.businessMember.count({
+                        where: { userId: user.id, isActive: true }
+                    });
+                    if (activeMembershipsCount === 0) {
+                        const salt = await bcrypt.genSalt(10);
+                        const hashedPassword = await bcrypt.hash(rawPassword, salt);
+                        await tx.user.update({
+                            where: { id: user.id },
+                            data: { password: hashedPassword }
+                        });
+                    }
                 }
 
                 if (!user) {
