@@ -31,6 +31,7 @@ import { CommissionReportRoute } from '@/modules/report/commission/commission-re
 import { MovementsReportRoute } from '@/modules/report/movements/movements-report.route';
 
 import { AdminRoute } from '@/modules/admin';
+import { adminNotificationService } from '@/modules/admin/notifications/admin-notification.service';
 import { AiRoute } from '@/modules/ai';
 import { initCronJobs } from '@/cron';
 
@@ -219,8 +220,19 @@ export class Server {
 
         this.app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
             if (err) {
+                const status = err.status || 500;
                 console.error('[SERVER ERROR]:', err);
-                return res.status(err.status || 500).json({
+                if (status >= 500) {
+                    void adminNotificationService.notifyServerError({
+                        status,
+                        message: err.message || 'Error interno del servidor',
+                        method: req.method,
+                        path: req.originalUrl,
+                        businessId: (req.headers['x-business-id'] as string) || null,
+                        stack: err.stack,
+                    });
+                }
+                return res.status(status).json({
                     ok: false,
                     message: err.message || 'Error interno del servidor'
                 });

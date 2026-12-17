@@ -133,8 +133,8 @@ export class MemberService {
             if (onlyEmployees.length === 0) {
                 return {
                     message: 'No hay empleados registrados',
-                    status: 404,
-                    data: null,
+                    status: 200,
+                    data: [],
                     pagination: { page, limit, total: 0, totalPages: 0 }
                 };
             }
