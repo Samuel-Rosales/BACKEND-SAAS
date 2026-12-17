@@ -37,6 +37,13 @@ router.get(
     controller.findCredits
 );
 
+// Abono Global FIFO por cliente (aplica un pago único a múltiples facturas pendientes)
+router.post(
+    '/credit/client/:clientId/bulk-payment',
+    requireBusinessPermission('CREDITS_SALES_COLLECT'),
+    controller.addClientBulkPayment
+);
+
 // 3. Obtener una Venta por ID
 router.get(
     '/:id', 

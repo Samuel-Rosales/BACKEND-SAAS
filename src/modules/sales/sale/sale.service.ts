@@ -1309,6 +1309,70 @@ export class SaleService {
         }
     }
 
+    private async applyInstallmentsAndBalanceTx(
+        tx: Prisma.TransactionClient,
+        params: {
+            saleId: number;
+            saleConditions: Conditions;
+            salePaymentStatus: PaymentStatus;
+            currentDebt: Decimal;
+            paymentInBaseCurrency: Decimal;
+            tolerance: Decimal;
+        }
+    ) {
+        const { saleId, saleConditions, salePaymentStatus, currentDebt, paymentInBaseCurrency, tolerance } = params;
+
+        if (saleConditions === Conditions.CREDIT) {
+            const pendingInstallments = await tx.saleInstallment.findMany({
+                where: { saleId, status: { not: InstallmentStatus.PAID } },
+                orderBy: { dueDate: 'asc' },
+            });
+
+            let moneyDistributor = paymentInBaseCurrency;
+            for (const inst of pendingInstallments) {
+                if (moneyDistributor.lte(new Decimal(0.01))) break;
+
+                const totalAmount = new Decimal(inst.amount);
+                const alreadyPaid = new Decimal(inst.amountPaid);
+                const missingAmount = totalAmount.sub(alreadyPaid);
+                const amountToPayNow = moneyDistributor.gte(missingAmount) ? missingAmount : moneyDistributor;
+                const newAmountPaid = alreadyPaid.add(amountToPayNow);
+                const isFullyPaid = newAmountPaid.gte(totalAmount.sub(new Decimal(0.002)));
+
+                await tx.saleInstallment.update({
+                    where: { id: inst.id },
+                    data: {
+                        status: isFullyPaid ? InstallmentStatus.PAID : InstallmentStatus.PARTIAL,
+                        amountPaid: newAmountPaid,
+                        paidAt: isFullyPaid ? new Date() : undefined,
+                    },
+                });
+                moneyDistributor = moneyDistributor.sub(amountToPayNow);
+            }
+        }
+
+        let newBalance = currentDebt.sub(paymentInBaseCurrency);
+        newBalance = newBalance.lt(0) ? new Decimal(0) : newBalance;
+
+        let newStatus: PaymentStatus = salePaymentStatus;
+        if (newBalance.lte(tolerance)) {
+            newStatus = PaymentStatus.PAID;
+            newBalance = new Decimal(0);
+        } else {
+            newStatus = PaymentStatus.PARTIAL;
+        }
+
+        await tx.sale.update({
+            where: { id: saleId },
+            data: {
+                remainingBalance: newBalance,
+                paymentStatus: newStatus,
+            },
+        });
+
+        return { newBalance, newStatus };
+    }
+
     async addPayment(businessId: number, saleId: number, data: CreateSalePaymentDto) {
         try {
             // =================================================================
@@ -1415,90 +1479,13 @@ export class SaleService {
                 });
 
 
-                // =================================================================
-                // 6. LÓGICA DE CASCADA DE CUOTAS (Waterfall)
-                // =================================================================
-
-                if (sale.conditions === Conditions.CREDIT) {
-
-                    // A. Buscamos cuotas pendientes (FIFO)
-                    const pendingInstallments = await tx.saleInstallment.findMany({
-                        where: {
-                            saleId: saleId,
-                            status: { not: InstallmentStatus.PAID }
-                        },
-                        orderBy: { dueDate: 'asc' } // Primero vence, primero se paga
-                    });
-
-                    // B. Distribuimos el dinero
-                    let moneyDistributor = paymentInBaseCurrency;
-
-                    for (const inst of pendingInstallments) {
-                        // Si se acabó el dinero, paramos
-                        if (moneyDistributor.lte(new Decimal(0.01))) break;
-
-                        const totalAmount = new Decimal(inst.amount);
-                        const alreadyPaid = new Decimal(inst.amountPaid);
-
-                        // A. Calculamos cuánto falta para liquidar ESTA cuota
-                        const missingAmount = totalAmount.sub(alreadyPaid);
-
-                        // B. Decidimos cuánto vamos a abonar AHORA
-                        // Es el mínimo entre: Lo que tengo disponible VS Lo que falta
-                        let amountToPayNow: Decimal;
-
-                        if (moneyDistributor.gte(missingAmount)) {
-                            amountToPayNow = missingAmount; // Pago lo que falta completo
-                        } else {
-                            amountToPayNow = moneyDistributor; // Pago todo lo que me queda
-                        }
-
-                        // C. Calculamos el nuevo total pagado
-                        const newAmountPaid = alreadyPaid.add(amountToPayNow);
-
-                        // D. Determinamos si se liquidó (con tolerancia de centavos)
-                        // Usamos 0.005 para evitar problemas de redondeo en el último decimal
-                        const isFullyPaid = newAmountPaid.gte(totalAmount.sub(new Decimal(0.002)));
-
-                        await tx.saleInstallment.update({
-                            where: { id: inst.id },
-                            data: {
-                                status: isFullyPaid ? InstallmentStatus.PAID : InstallmentStatus.PARTIAL,
-                                amountPaid: newAmountPaid,
-                                paidAt: isFullyPaid ? new Date() : undefined
-                            }
-                        });
-
-                        // E. Reducimos el dinero disponible
-                        moneyDistributor = moneyDistributor.sub(amountToPayNow);
-                    }
-                }
-
-                // =================================================================
-                // 7. Actualización Global (Saldo y Estado de Venta)
-                // =================================================================
-
-                let newBalance = currentDebt.sub(paymentInBaseCurrency);
-
-                newBalance = newBalance.lt(0) ? new Decimal(0) : newBalance;
-
-                // DECLARACIÓN EXPLÍCITA DEL TIPO (Para evitar error de TS)
-                let newStatus: PaymentStatus = sale.paymentStatus;
-
-                // Si debe menos de 5 centavos, lo consideramos PAGADO
-                if (newBalance.lte(tolerance)) {
-                    newStatus = PaymentStatus.PAID;
-                    newBalance = new Decimal(0); // Limpieza final
-                } else {
-                    newStatus = PaymentStatus.PARTIAL;
-                }
-
-                await tx.sale.update({
-                    where: { id: saleId },
-                    data: {
-                        remainingBalance: newBalance,
-                        paymentStatus: newStatus
-                    }
+                const { newBalance, newStatus } = await this.applyInstallmentsAndBalanceTx(tx, {
+                    saleId,
+                    saleConditions: sale.conditions,
+                    salePaymentStatus: sale.paymentStatus,
+                    currentDebt,
+                    paymentInBaseCurrency,
+                    tolerance,
                 });
 
                 // Recalcular y sincronizar la deuda global (fuente de verdad = saldos pendientes)
@@ -1615,6 +1602,189 @@ export class SaleService {
         }
     }
 
+    async addClientBulkPayment(
+        businessId: number,
+        clientId: number,
+        data: {
+            amount: number;
+            paymentMethodId: number;
+            exchangeRateId?: number;
+            reference?: string;
+            paymentProofUrl?: string;
+            cashRegisterId?: number | null;
+        }
+    ) {
+        try {
+            const currentRateRecord = await resolveBusinessExchangeRate(businessId, prisma);
+            if (!currentRateRecord) {
+                return { status: 400, message: 'No hay una tasa de cambio configurada en el sistema.', data: null };
+            }
+            if (data.exchangeRateId && Number(data.exchangeRateId) !== currentRateRecord.id) {
+                return {
+                    status: 409,
+                    message: 'La tasa de cambio ha variado durante la operación. Por favor recargue.',
+                    data: { newRate: currentRateRecord.rate },
+                };
+            }
+
+            const result = await prisma.$transaction(async (tx) => {
+                const [exchangeRate, client, paymentMethod, pendingSales] = await Promise.all([
+                    tx.exchangeRate.findUnique({ where: { id: currentRateRecord.id } }),
+                    tx.client.findFirst({ where: { id: clientId, businessId } }),
+                    tx.paymentMethod.findUnique({ where: { id: Number(data.paymentMethodId) } }),
+                    tx.sale.findMany({
+                        where: {
+                            businessId,
+                            clientId,
+                            conditions: Conditions.CREDIT,
+                            status: { not: SaleStatus.CANCELLED },
+                            remainingBalance: { gt: 0 },
+                            paymentStatus: { not: PaymentStatus.PAID },
+                        },
+                        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                    }),
+                ]);
+
+                if (!client) throw new BusinessError('Cliente no encontrado', 404);
+                if (!exchangeRate) throw new BusinessError('Tasa de cambio inválida', 400);
+                if (!paymentMethod) throw new BusinessError('Método de pago inválido', 400);
+                if (pendingSales.length === 0) {
+                    throw new BusinessError('Este cliente no tiene facturas a crédito pendientes por cobrar.', 400);
+                }
+
+                const originalAmount = new Decimal(data.amount);
+                if (originalAmount.lte(0)) throw new BusinessError('El monto del abono debe ser mayor a cero.', 400);
+
+                const rate = new Decimal(exchangeRate.rate);
+                let conversionRate = new Decimal(1);
+                if (paymentMethod.currency === Currency.COP) {
+                    const biz = await tx.business.findUnique({ where: { id: businessId } });
+                    conversionRate = (biz as any)?.copExchangeRate ? new Decimal((biz as any).copExchangeRate) : new Decimal(4000);
+                    if (conversionRate.lte(0)) throw new BusinessError('Tasa de cambio COP inválida', 400);
+                } else if (paymentMethod.currency !== Currency.USD) {
+                    if (rate.lte(0)) throw new BusinessError('Tasa de cambio inválida', 400);
+                    conversionRate = rate;
+                }
+
+                const totalPaymentUsd = originalAmount.div(conversionRate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                const totalPendingUsd = pendingSales.reduce(
+                    (sum, s) => sum.add(new Decimal(s.remainingBalance)),
+                    new Decimal(0)
+                );
+
+                const tolerance = new Decimal(0.05);
+                if (totalPaymentUsd.gt(totalPendingUsd.add(tolerance))) {
+                    throw new BusinessError(
+                        `El monto ($${totalPaymentUsd.toFixed(2)}) supera la deuda total del cliente ($${totalPendingUsd.toFixed(2)}).`,
+                        400
+                    );
+                }
+
+                let targetRegisterId: number | null = null;
+                if (data.cashRegisterId) {
+                    const reg = await tx.cashRegister.findFirst({
+                        where: { id: Number(data.cashRegisterId), businessId, status: CashStatus.OPEN },
+                    });
+                    if (reg) targetRegisterId = reg.id;
+                }
+
+                let remainingUsdToApply = totalPaymentUsd;
+                let remainingOrigToRecord = originalAmount;
+                const appliedSales: Array<{
+                    saleId: number;
+                    receiptNumber: number;
+                    previousBalance: number;
+                    appliedUsd: number;
+                    newBalance: number;
+                    status: PaymentStatus;
+                }> = [];
+
+                for (let idx = 0; idx < pendingSales.length; idx++) {
+                    if (remainingUsdToApply.lte(new Decimal(0.005))) break;
+                    const sale = pendingSales[idx];
+                    const saleDebt = new Decimal(sale.remainingBalance);
+                    const allocUsd = remainingUsdToApply.gte(saleDebt) ? saleDebt : remainingUsdToApply;
+
+                    const isLastSlice =
+                        remainingUsdToApply.sub(allocUsd).lte(new Decimal(0.005)) ||
+                        idx === pendingSales.length - 1;
+                    let allocOrig = isLastSlice
+                        ? remainingOrigToRecord
+                        : allocUsd.mul(conversionRate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                    if (allocOrig.gt(remainingOrigToRecord)) allocOrig = remainingOrigToRecord;
+                    if (allocOrig.lte(0)) allocOrig = allocUsd.mul(conversionRate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+
+                    await tx.salePayment.create({
+                        data: {
+                            saleId: sale.id,
+                            paymentMethodId: paymentMethod.id,
+                            exchangeRateId: exchangeRate.id,
+                            amount: allocOrig,
+                            reference: data.reference ? `${data.reference} [Abono Global]` : '[Abono Global]',
+                            paymentProofUrl: data.paymentProofUrl,
+                            cashRegisterId: targetRegisterId,
+                        },
+                    });
+
+                    const { newBalance, newStatus } = await this.applyInstallmentsAndBalanceTx(tx, {
+                        saleId: sale.id,
+                        saleConditions: sale.conditions,
+                        salePaymentStatus: sale.paymentStatus,
+                        currentDebt: saleDebt,
+                        paymentInBaseCurrency: allocUsd,
+                        tolerance,
+                    });
+
+                    appliedSales.push({
+                        saleId: sale.id,
+                        receiptNumber: sale.receiptNumber,
+                        previousBalance: Number(saleDebt),
+                        appliedUsd: Number(allocUsd),
+                        newBalance: Number(newBalance),
+                        status: newStatus,
+                    });
+
+                    remainingUsdToApply = remainingUsdToApply.sub(allocUsd);
+                    remainingOrigToRecord = remainingOrigToRecord.sub(allocOrig);
+                }
+
+                const syncedDebt = await computeClientDebt(tx, { businessId, clientId });
+                await tx.client.update({
+                    where: { id: clientId },
+                    data: { currentDebt: syncedDebt },
+                });
+
+                return {
+                    client: {
+                        id: client.id,
+                        name: client.name,
+                        ci: client.ci,
+                        phone: client.phone,
+                    },
+                    totalPaidUsd: Number(totalPaymentUsd),
+                    totalPaidOriginal: Number(originalAmount),
+                    currency: paymentMethod.currency,
+                    paymentMethodName: paymentMethod.name,
+                    exchangeRate: Number(exchangeRate.rate),
+                    remainingClientDebt: Number(syncedDebt),
+                    appliedSales,
+                };
+            });
+
+            return {
+                status: 200,
+                message: `Abono global aplicado a ${result.appliedSales.length} factura(s).`,
+                data: result,
+            };
+        } catch (error: any) {
+            if (error instanceof BusinessError) {
+                return { status: (error as any).status || 400, message: error.message, data: null };
+            }
+            console.error('Error en SaleService.addClientBulkPayment:', error);
+            throw error;
+        }
+    }
+
     async findCredits(businessId: number, search?: string) {
         try {
             const trimmedSearch = search?.trim();
@@ -1643,6 +1813,12 @@ export class SaleService {
                     status: {
                         not: 'CANCELLED'
                     },
+                    remainingBalance: {
+                        gt: 0
+                    },
+                    paymentStatus: {
+                        not: 'PAID'
+                    },
                     ...searchFilter,
                 },
                 select: {
@@ -1656,6 +1832,7 @@ export class SaleService {
                         select: {
                             id: true,
                             name: true,
+                            ci: true,
                             phone: true
                         }
                     },
@@ -1698,6 +1875,7 @@ export class SaleService {
 
                 clientId: sale.client.id,
                 clientName: sale.client.name,
+                clientCi: sale.client.ci,
                 clientPhone: sale.client.phone,
 
                 totalAmount: Number(sale.totalAmount),

@@ -174,6 +174,35 @@ export class SaleController {
         }
     }
 
+    async addClientBulkPayment(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            const clientId = Number(req.params.clientId);
+
+            if (!businessId || !clientId || isNaN(clientId)) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'ID de empresa o cliente inválido.',
+                    data: null
+                });
+            }
+
+            const { data, message, status } = await service.addClientBulkPayment(businessId, clientId, req.body);
+
+            return res.status(status).json({
+                data,
+                message
+            });
+        } catch (error) {
+            console.error('Error en SaleController.addClientBulkPayment:', error);
+            return res.status(500).json({
+                status: 500,
+                message: 'Error interno al procesar abono global',
+                data: null
+            });
+        }
+    }
+
     async findCredits(req: Request, res: Response) {
         try {
 
