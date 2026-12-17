@@ -1440,3 +1440,35 @@ model AdminExpense {
   @@index([currency])
   @@index([category])
 }
+
+
+enum AdminNotificationType {
+  PAYMENT
+  ERROR
+  SYSTEM
+}
+
+model AdminNotification {
+  id        Int                   @id @default(autoincrement())
+  type      AdminNotificationType @default(SYSTEM)
+  title     String
+  message   String
+  metadata  Json?
+  isRead    Boolean               @default(false)
+  readAt    DateTime?
+  createdAt DateTime              @default(now())
+
+  @@index([isRead, createdAt])
+  @@index([type, createdAt])
+}
+
+model AdminDeviceToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  token     String   @unique
+  platform  String   @default("android")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}

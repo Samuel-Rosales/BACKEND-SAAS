@@ -3,6 +3,7 @@ import { PlanType, SubStatus, SubscriptionPaymentStatus } from '@prisma/client';
 import { addMonths } from 'date-fns';
 import { CreateSubscriptionPaymentInterface } from './interfaces';
 import { tesoroPagosService } from './tesoro-pagos.service';
+import { adminNotificationService } from '@/modules/admin/notifications/admin-notification.service';
 
 export class SubscriptionPaymentService {
 
@@ -210,6 +211,18 @@ export class SubscriptionPaymentService {
         autoApproved,
         verifiedBy: autoApproved ? 'Acreditación y Verificación Automática en Línea' : 'Pendiente por Administrador',
       };
+
+      void adminNotificationService.notifyPayment({
+        paymentId: payment.id,
+        businessId,
+        businessName: business?.name || 'Mi Negocio',
+        planType: String(resolvedPlan.planType),
+        monthsPurchased: data.monthsPurchased,
+        amount: Number(data.amount),
+        currency: data.currency,
+        reference: data.reference,
+        autoApproved,
+      });
 
       return {
         status: 201,

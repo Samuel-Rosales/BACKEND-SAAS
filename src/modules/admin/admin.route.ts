@@ -11,6 +11,7 @@ import { TaxAdminRoute } from './finance/tax/tax.admin.route';
 import { MeasurementUnitAdminRoute } from './inventory/measurement-unit/measurement-unit.admin.route';
 import { AdminReportsRoute } from './reports/admin-reports.route';
 import { AdminCashRoute } from './cash/admin-cash.route';
+import AdminNotificationRoute from './notifications/admin-notification.route';
 
 const router = Router();
 const adminController = new AdminController();
@@ -54,5 +55,8 @@ router.use('/measurement-units', MeasurementUnitAdminRoute);
 
 // --- Cash & Expenses (Super Admin) ---
 router.use('/cash', AdminCashRoute);
+
+// --- Notifications (Super Admin) ---
+router.use('/notifications', AdminNotificationRoute);
 
 export default router;
