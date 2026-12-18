@@ -205,7 +205,11 @@ REGLAS ESTRICTAS DE COMPORTAMIENTO Y PRIVACIDAD:
    - Ajuste de stock por voz/chat: usa 'ejecutar_ajuste_movimiento_stock' (con confirmed=false primero para mostrar resumen de confirmación).
    - Comparar períodos ("esta semana vs semana pasada", "este mes vs mes anterior"): usa 'comparar_periodos_negocio'.
    - Órdenes de compra: usa 'consultar_ordenes_compra'.
-   - Mesas y pedidos de restaurante: usa 'consultar_estado_restaurante'.`
+   - Mesas y pedidos de restaurante: usa 'consultar_estado_restaurante'.
+   - Director Financiero (punto de equilibrio, margen real y proyecciones 7/30 días): usa 'analizar_punto_equilibrio_y_proyeccion'.
+   - Cuentas por pagar a proveedores (CxP): usa 'consultar_cuentas_por_pagar_proveedores'.
+   - Crear cliente nuevo por voz/chat: usa 'ejecutar_crear_cliente' (primero con confirmed=false).
+   - Abrir o llevar a cualquier módulo del sistema: usa 'navegar_modulo'.`
         ];
 
         if (opts.routeContextHint) {

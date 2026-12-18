@@ -112,7 +112,10 @@ export const TOOL_PERMISSIONS: Record<string, BusinessPermissionCode | BusinessP
     ejecutar_ajuste_movimiento_stock: 'STOCK_MOVEMENTS_WRITE',
     consultar_ordenes_compra: ['PROCUREMENT_READ', 'REPORTS_PURCHASES_VIEW'],
     comparar_periodos_negocio: ['REPORTS_FINANCIAL_VIEW', 'FINANCE_READ', 'REPORTS_SALES_VIEW'],
-    consultar_estado_restaurante: ['TABLES_READ', 'ORDERS_READ']
+    consultar_estado_restaurante: ['TABLES_READ', 'ORDERS_READ'],
+    analizar_punto_equilibrio_y_proyeccion: ['REPORTS_FINANCIAL_VIEW', 'FINANCE_READ'],
+    consultar_cuentas_por_pagar_proveedores: ['PROCUREMENT_READ', 'REPORTS_PURCHASES_VIEW'],
+    ejecutar_crear_cliente: ['CLIENTS_WRITE', 'SALES_WRITE']
 };
 
 export const resolveActiveMemberForUser = async (businessId: number, userId?: number) => {
@@ -164,6 +167,9 @@ export const TOOL_DOMAINS: Record<string, ToolDomain> = {
     consultar_resumen_apertura_matutino: 'FINANCE',
     auditar_fraude_y_anulaciones_caja: 'FINANCE',
     comparar_periodos_negocio: 'FINANCE',
+    analizar_punto_equilibrio_y_proyeccion: 'FINANCE',
+    consultar_cuentas_por_pagar_proveedores: 'FINANCE',
+    ejecutar_crear_cliente: 'COLLECTIONS',
     consultar_estado_restaurante: 'RESTAURANT'
 };
 

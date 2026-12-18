@@ -54,6 +54,21 @@ const TUTORIAL_TOOL_DECLARATIONS = [
             required: ['tema'],
         },
     },
+    {
+        name: 'navegar_modulo',
+        description:
+            'Genera un botón de navegación directa hacia cualquier pantalla o módulo de Guardián cuando el usuario pida ir, abrir o ver una sección del sistema.',
+        parameters: {
+            type: 'OBJECT',
+            properties: {
+                modulo: {
+                    type: 'STRING',
+                    description: 'Nombre del módulo o pantalla (ej: "ventas", "inventario", "movimientos", "cajas", "cuentas por cobrar", "cuentas por pagar", "compras", "gastos", "clientes", "proveedores", "empleados", "reporte financiero", "reporte ventas", "comisiones", "configuracion", "tutoriales").',
+                },
+            },
+            required: ['modulo'],
+        },
+    },
 ];
 
 export const AI_TOOL_DECLARATIONS = [
@@ -160,6 +175,38 @@ export async function executeAiTool(
                 ...finalVideos.map(buildTutorialNavigateAction),
                 { type: 'NAVIGATE', label: '🎓 Abrir Academia de Tutoriales (36 Videos)', url: '/tutorials' },
             ],
+        };
+    }
+
+    if (toolName === 'navegar_modulo') {
+        const rawMod = String(args?.modulo || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const routes: Array<{ keys: string[]; url: string; label: string }> = [
+            { keys: ['panel', 'inicio', 'overview', 'dashboard'], url: '/overview', label: '🏠 Ir al Panel Principal' },
+            { keys: ['pos', 'caja venta', 'vender', 'facturar', 'ventas'], url: '/sales', label: '🛒 Ir a Ventas / POS' },
+            { keys: ['inventario', 'productos', 'catalogo', 'stock'], url: '/inventory', label: '📦 Ir a Inventario' },
+            { keys: ['movimiento', 'kardex', 'traslado', 'ajuste'], url: '/movements', label: '🔄 Ir a Movimientos (Kardex)' },
+            { keys: ['caja', 'cierre', 'arqueo'], url: '/cash-register', label: '🔒 Ir a Cajas Registradoras' },
+            { keys: ['cobrar', 'cxc', 'credito venta', 'deudores'], url: '/credits/sales', label: '💳 Ir a Cuentas por Cobrar' },
+            { keys: ['pagar', 'cxp', 'credito compra'], url: '/credits/purchases', label: '🧾 Ir a Cuentas por Pagar' },
+            { keys: ['orden', 'pedido compra'], url: '/purchase-orders', label: '📋 Ir a Órdenes de Compra' },
+            { keys: ['compra'], url: '/purchases', label: '🚚 Ir a Compras' },
+            { keys: ['gasto', 'egreso'], url: '/expenses', label: '💸 Ir a Gastos' },
+            { keys: ['cliente'], url: '/clients', label: '👥 Ir a Clientes' },
+            { keys: ['proveedor'], url: '/suppliers', label: '🏭 Ir a Proveedores' },
+            { keys: ['empleado', 'personal', 'usuario'], url: '/employees', label: '🧑‍💼 Ir a Empleados' },
+            { keys: ['cotizacion', 'presupuesto'], url: '/quotations', label: '📝 Ir a Presupuestos' },
+            { keys: ['financiero', 'rentabilidad', 'utilidad'], url: '/reports/financial', label: '📈 Ir a Reporte Financiero' },
+            { keys: ['comision'], url: '/reports/commissions', label: '💼 Ir a Reporte de Comisiones' },
+            { keys: ['reporte venta'], url: '/reports/sales', label: '📊 Ir a Reporte de Ventas' },
+            { keys: ['reporte inventario'], url: '/reports/inventory', label: '📦 Ir a Reporte de Inventario' },
+            { keys: ['reporte compra'], url: '/reports/purchases', label: '🚚 Ir a Reporte de Compras' },
+            { keys: ['configuracion', 'tasa', 'impresora', 'ticket', 'politica'], url: '/settings', label: '⚙️ Ir a Configuración' },
+            { keys: ['tutorial', 'video', 'academia'], url: '/tutorials', label: '🎓 Abrir Academia de Tutoriales' },
+        ];
+        const found = routes.find((r) => r.keys.some((k) => rawMod.includes(k))) || routes[0];
+        return {
+            data: { status: 'OK', destino: found.url, modulo: found.label },
+            actions: [{ type: 'NAVIGATE', label: found.label, url: found.url }],
         };
     }
 

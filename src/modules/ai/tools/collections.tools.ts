@@ -87,6 +87,21 @@ export const COLLECTIONS_TOOL_DECLARATIONS = [
             },
             required: ['clientSearch']
         }
+    },
+    {
+        name: 'ejecutar_crear_cliente',
+        description: 'Crea o registra un cliente nuevo en Guardián. REGLA ESTRICTA: Nunca inventes cédula ni nombre; si falta confirmed=true, muestra primero el resumen con confirmed=false y espera confirmación del usuario.',
+        parameters: {
+            type: 'OBJECT',
+            properties: {
+                name: { type: 'STRING', description: 'Nombre completo del cliente.' },
+                ci: { type: 'STRING', description: 'Cédula o RIF numérico del cliente (6 a 10 dígitos).' },
+                phone: { type: 'STRING', description: 'Número de teléfono del cliente (ej: 04141234567). Opcional.' },
+                address: { type: 'STRING', description: 'Dirección del cliente. Opcional.' },
+                confirmed: { type: 'BOOLEAN', description: 'false para mostrar resumen y confirmar; true solo tras confirmación.' }
+            },
+            required: ['name', 'ci']
+        }
     }
 ];
 
@@ -588,6 +603,88 @@ export async function executeCollectionsTool(
                     mensaje: `¡Abono procesado con éxito! Se descontaron ${totalAppliedUSD.toFixed(2)} USD (Bs. ${totalAppliedBs.toFixed(2)}) de la deuda de ${client.name} mediante ${paymentMethod.name}. Saldo pendiente actual: ${newTotalDebtUSD.toFixed(2)} USD (Bs. ${newTotalDebtBs.toFixed(2)}).${excessNotice}`
                 },
                 action
+            };
+        }
+
+        case 'ejecutar_crear_cliente': {
+            const rawName = String(args?.name || '').trim();
+            const cleanCi = String(args?.ci || '').replace(/\D/g, '');
+            const cleanPhone = String(args?.phone || '').trim() || '00000000000';
+            const cleanAddress = String(args?.address || '').trim() || 'Sin dirección';
+            const confirmed = Boolean(args?.confirmed);
+
+            if (!rawName || !cleanCi || cleanCi.length < 6 || cleanCi.length > 10) {
+                return {
+                    data: {
+                        status: 'MISSING_FIELDS',
+                        mensaje: 'Para registrar al cliente necesito su nombre completo y su cédula/RIF numérica (entre 6 y 10 dígitos).'
+                    }
+                };
+            }
+
+            const existing = await prisma.client.findFirst({
+                where: { businessId, ci: cleanCi },
+                select: { id: true, name: true, ci: true, phone: true }
+            });
+
+            if (existing) {
+                return {
+                    data: {
+                        status: 'ALREADY_EXISTS',
+                        cliente: existing,
+                        mensaje: `El cliente con cédula ${cleanCi} ya existe en la tienda: ${existing.name}.`
+                    },
+                    action: {
+                        type: 'NAVIGATE',
+                        label: '👥 Ver Directorio de Clientes',
+                        url: '/clients'
+                    }
+                };
+            }
+
+            if (!confirmed) {
+                return {
+                    data: {
+                        status: 'CONFIRMATION_REQUIRED',
+                        resumen: { nombre: rawName, cedula: cleanCi, telefono: cleanPhone, direccion: cleanAddress },
+                        mensaje: `¿Confirmas registrar al cliente ${rawName} (CI: ${cleanCi})?`
+                    },
+                    action: {
+                        type: 'ACTION_CONFIRM',
+                        label: `Confirmar Cliente: ${rawName}`,
+                        confirmMessage: `Sí, confirmo registrar al cliente ${rawName} con cédula ${cleanCi}.`,
+                        cancelMessage: 'Cancelar registro de cliente.',
+                        summaryLines: [
+                            { label: 'Nombre', value: rawName },
+                            { label: 'Cédula / RIF', value: cleanCi },
+                            { label: 'Teléfono', value: cleanPhone },
+                            { label: 'Dirección', value: cleanAddress }
+                        ]
+                    }
+                };
+            }
+
+            const created = await prisma.client.create({
+                data: {
+                    businessId,
+                    name: rawName,
+                    ci: cleanCi,
+                    phone: cleanPhone,
+                    address: cleanAddress
+                }
+            });
+
+            return {
+                data: {
+                    status: 'EXITOSO',
+                    cliente: created,
+                    mensaje: `¡Cliente ${created.name} (CI: ${created.ci}) registrado correctamente en Guardián!`
+                },
+                action: {
+                    type: 'NAVIGATE',
+                    label: '👥 Ir a Clientes',
+                    url: '/clients'
+                }
             };
         }
 
