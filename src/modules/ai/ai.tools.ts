@@ -13,6 +13,12 @@ import { INVENTORY_TOOL_DECLARATIONS, executeInventoryTool } from './tools/inven
 import { COLLECTIONS_TOOL_DECLARATIONS, executeCollectionsTool } from './tools/collections.tools';
 import { FINANCE_TOOL_DECLARATIONS, executeFinanceTool } from './tools/finance.tools';
 import { RESTAURANT_TOOL_DECLARATIONS, executeRestaurantTool } from './tools/restaurant.tools';
+import {
+    AI_TUTORIALS_CATALOG,
+    buildTutorialNavigateAction,
+    getTutorialById,
+    matchTutorialVideos,
+} from './ai.tutorials';
 
 export {
     stripAccents,
@@ -28,12 +34,35 @@ export {
     resolveStorePaymentMethod
 } from './tools/shared';
 
+const TUTORIAL_TOOL_DECLARATIONS = [
+    {
+        name: 'recomendar_video_tutorial',
+        description:
+            'Busca y adjunta botones directos hacia los videos tutoriales oficiales de la Academia de Tutoriales de Guardián (Videos #1 al #36). Invócala SIEMPRE que el usuario pregunte cómo hacer algo en Guardián, dónde está una función, o pida ayuda/tutorial.',
+        parameters: {
+            type: 'OBJECT',
+            properties: {
+                tema: {
+                    type: 'STRING',
+                    description: 'Tema o pregunta operativa del usuario (ej: "venta a credito", "cierre de caja", "bulto y detal").',
+                },
+                videoId: {
+                    type: 'NUMBER',
+                    description: 'Número exacto del video tutorial del 1 al 36 si ya lo conoces.',
+                },
+            },
+            required: ['tema'],
+        },
+    },
+];
+
 export const AI_TOOL_DECLARATIONS = [
     ...SALES_TOOL_DECLARATIONS,
     ...INVENTORY_TOOL_DECLARATIONS,
     ...COLLECTIONS_TOOL_DECLARATIONS,
     ...FINANCE_TOOL_DECLARATIONS,
-    ...RESTAURANT_TOOL_DECLARATIONS
+    ...RESTAURANT_TOOL_DECLARATIONS,
+    ...TUTORIAL_TOOL_DECLARATIONS
 ];
 
 export const getAllowedToolDeclarations = async (
@@ -109,6 +138,30 @@ export async function executeAiTool(
         effectiveUserId,
         resolvedContext
     };
+
+    if (toolName === 'recomendar_video_tutorial') {
+        const requestedId = Number(args?.videoId);
+        const tema = String(args?.tema || '').trim();
+        const exact = Number.isFinite(requestedId) && requestedId >= 1 && requestedId <= 36 ? getTutorialById(requestedId) : undefined;
+        const matched = exact ? [exact] : matchTutorialVideos(tema, 2);
+        const finalVideos = matched.length > 0 ? matched : AI_TUTORIALS_CATALOG.slice(0, 2);
+        return {
+            data: {
+                status: 'OK',
+                videosRecomendados: finalVideos.map((v) => ({
+                    id: v.id,
+                    titulo: v.title,
+                    categoria: v.category,
+                    descripcion: v.description,
+                    ruta: `/tutorials?video=${v.id}`,
+                })),
+            },
+            actions: [
+                ...finalVideos.map(buildTutorialNavigateAction),
+                { type: 'NAVIGATE', label: '🎓 Abrir Academia de Tutoriales (36 Videos)', url: '/tutorials' },
+            ],
+        };
+    }
 
     const executors = [
         executeSalesTool,
