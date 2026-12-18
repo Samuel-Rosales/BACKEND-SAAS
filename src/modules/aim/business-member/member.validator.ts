@@ -26,8 +26,8 @@ export class MemberValidator {
       .optional({ checkFalsy: true })
       .isString()
       .withMessage('La contraseña debe ser texto')
-      .isLength({ min: 4 })
-      .withMessage('La contraseña debe tener al menos 4 caracteres'),
+      .isLength({ min: 6 })
+      .withMessage('La contraseña debe tener al menos 6 caracteres'),
 
     // 4. ROL
     body('roleId')
