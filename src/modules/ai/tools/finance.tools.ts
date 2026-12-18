@@ -93,6 +93,24 @@ export const FINANCE_TOOL_DECLARATIONS = [
         }
     },
     {
+        name: 'analizar_punto_equilibrio_y_proyeccion',
+        description: 'Director Financiero Virtual (CFO): Calcula el margen bruto real de los últimos 30 días, gastos operativos del período, punto de equilibrio mensual y diario (cuánto se debe vender al día para cubrir gastos), proyección de ventas a 7 y 30 días, y balance de cuentas por cobrar vs cuentas por pagar.',
+        parameters: {
+            type: 'OBJECT',
+            properties: {}
+        }
+    },
+    {
+        name: 'consultar_cuentas_por_pagar_proveedores',
+        description: 'Consulta las cuentas por pagar (CxP) pendientes a proveedores por compras a crédito, agrupadas por proveedor con saldo total pendiente en USD y Bs.',
+        parameters: {
+            type: 'OBJECT',
+            properties: {
+                limit: { type: 'NUMBER', description: 'Cantidad máxima de proveedores a mostrar. Por defecto 10.' }
+            }
+        }
+    },
+    {
         name: 'consultar_comisiones_vendedores',
         description: 'Consulta el reporte oficial de comisiones ganadas por los vendedores y colaboradores de la empresa en un rango de fechas. Muestra facturas emitidas, volumen vendido en USD, porcentaje de comisión asignado, deducciones por devoluciones y comisión total acumulada a liquidar para cada vendedor.',
         parameters: {
@@ -888,6 +906,188 @@ export async function executeFinanceTool(
                         gastos_pct: pctDiff(statsA.gastos_usd, statsB.gastos_usd),
                         compras_pct: pctDiff(statsA.compras_usd, statsB.compras_usd)
                     }
+                }
+            };
+        }
+
+        case 'analizar_punto_equilibrio_y_proyeccion': {
+            const from30 = getLocalDateStr(tzOffset, -29);
+            const toToday = getLocalDateStr(tzOffset, 0);
+            const { startDate, endDate } = parseDateRange(from30, toToday, tzOffset);
+
+            const [salesItems, expensesAgg, cxcAgg, cxpAgg, rateRecord] = await Promise.all([
+                prisma.saleItem.findMany({
+                    where: {
+                        sale: {
+                            businessId,
+                            status: { not: 'CANCELLED' },
+                            createdAt: { gte: startDate, lte: endDate }
+                        }
+                    },
+                    select: {
+                        quantity: true,
+                        unitPrice: true,
+                        subTotal: true,
+                        product: { select: { costPrice: true } }
+                    }
+                }),
+                prisma.expense.aggregate({
+                    where: { businessId, deletedAt: null, expenseDate: { gte: startDate, lte: endDate } },
+                    _sum: { amountInUSD: true }
+                }),
+                prisma.sale.aggregate({
+                    where: {
+                        businessId,
+                        status: { not: 'CANCELLED' },
+                        conditions: Conditions.CREDIT,
+                        remainingBalance: { gt: 0 }
+                    },
+                    _sum: { remainingBalance: true },
+                    _count: { id: true }
+                }),
+                prisma.purchase.aggregate({
+                    where: {
+                        businessId,
+                        status: { not: 'CANCELLED' },
+                        conditions: Conditions.CREDIT,
+                        remainingBalance: { gt: 0 }
+                    },
+                    _sum: { remainingBalance: true },
+                    _count: { id: true }
+                }),
+                resolveBusinessExchangeRate(businessId, prisma).catch(() => null)
+            ]);
+
+            let ventas30d = 0;
+            let costo30d = 0;
+            for (const item of salesItems) {
+                const qty = Number(item.quantity || 0);
+                const lineRev = Number(item.subTotal ?? qty * Number(item.unitPrice || 0));
+                const unitCost = Number(item.product?.costPrice ?? 0);
+                ventas30d += lineRev;
+                costo30d += qty * unitCost;
+            }
+
+            const gastos30d = Number(expensesAgg._sum?.amountInUSD || 0);
+            const utilidadBruta30d = ventas30d - costo30d;
+            const margenBrutoPct = ventas30d > 0 ? (utilidadBruta30d / ventas30d) * 100 : 0;
+            const margenRatio = ventas30d > 0 && utilidadBruta30d > 0 ? utilidadBruta30d / ventas30d : 0;
+            const ventaDiariaActual = ventas30d / 30;
+
+            const puntoEquilibrioMensualUsd = margenRatio > 0 ? gastos30d / margenRatio : 0;
+            const puntoEquilibrioDiarioUsd = puntoEquilibrioMensualUsd / 30;
+            const proyeccion7dUsd = ventaDiariaActual * 7;
+            const proyeccion30dUsd = ventaDiariaActual * 30;
+            const totalCxcUsd = Number(cxcAgg._sum?.remainingBalance || 0);
+            const totalCxpUsd = Number(cxpAgg._sum?.remainingBalance || 0);
+            const rate = Number(rateRecord?.rate || 0);
+
+            return {
+                data: {
+                    periodo_analizado: `${from30} al ${toToday} (30 días)`,
+                    ventas_30d_usd: Number(ventas30d.toFixed(2)),
+                    costo_mercancia_30d_usd: Number(costo30d.toFixed(2)),
+                    utilidad_bruta_30d_usd: Number(utilidadBruta30d.toFixed(2)),
+                    margen_bruto_promedio_pct: Number(margenBrutoPct.toFixed(1)),
+                    gastos_operativos_30d_usd: Number(gastos30d.toFixed(2)),
+                    utilidad_neta_estimada_30d_usd: Number((utilidadBruta30d - gastos30d).toFixed(2)),
+                    punto_equilibrio_mensual_usd: Number(puntoEquilibrioMensualUsd.toFixed(2)),
+                    punto_equilibrio_diario_usd: Number(puntoEquilibrioDiarioUsd.toFixed(2)),
+                    venta_diaria_promedio_actual_usd: Number(ventaDiariaActual.toFixed(2)),
+                    estado_equilibrio:
+                        ventaDiariaActual >= puntoEquilibrioDiarioUsd
+                            ? 'SUPERAVIT (Vendes por encima del punto de equilibrio)'
+                            : 'DEFICIT (Vendes por debajo del punto de equilibrio necesario para cubrir gastos)',
+                    proyeccion_ventas_7d_usd: Number(proyeccion7dUsd.toFixed(2)),
+                    proyeccion_ventas_30d_usd: Number(proyeccion30dUsd.toFixed(2)),
+                    flujo_pendiente: {
+                        por_cobrar_cxc_usd: Number(totalCxcUsd.toFixed(2)),
+                        facturas_cxc: cxcAgg._count?.id || 0,
+                        por_pagar_cxp_usd: Number(totalCxpUsd.toFixed(2)),
+                        compras_cxp: cxpAgg._count?.id || 0,
+                        posicion_neta_creditos_usd: Number((totalCxcUsd - totalCxpUsd).toFixed(2)),
+                    },
+                    tasa_bcv: rate > 0 ? Number(rate.toFixed(2)) : undefined
+                },
+                action: {
+                    type: 'NAVIGATE',
+                    label: '📊 Ver Reporte Financiero Completo',
+                    url: '/reports/financial'
+                }
+            };
+        }
+
+        case 'consultar_cuentas_por_pagar_proveedores': {
+            const limit = Math.min(Math.max(Number(args?.limit) || 10, 1), 30);
+            const pendingPurchases = await prisma.purchase.findMany({
+                where: {
+                    businessId,
+                    status: { not: 'CANCELLED' },
+                    conditions: Conditions.CREDIT,
+                    remainingBalance: { gt: 0 }
+                },
+                select: {
+                    id: true,
+                    reference: true,
+                    totalCost: true,
+                    remainingBalance: true,
+                    createdAt: true,
+                    supplier: { select: { id: true, nameCompany: true, phone: true } }
+                },
+                orderBy: { createdAt: 'asc' }
+            });
+
+            const rateRecord = await resolveBusinessExchangeRate(businessId, prisma).catch(() => null);
+            const rate = Number(rateRecord?.rate || 0);
+
+            const bySupplier = new Map<number, {
+                proveedor: string;
+                telefono: string;
+                facturas_pendientes: number;
+                saldo_pendiente_usd: number;
+                referencias: string[];
+            }>();
+
+            let totalPendienteUsd = 0;
+            for (const p of pendingPurchases) {
+                const bal = Number(p.remainingBalance || 0);
+                totalPendienteUsd += bal;
+                const sid = p.supplier?.id || 0;
+                const curr = bySupplier.get(sid) || {
+                    proveedor: p.supplier?.nameCompany || 'Proveedor',
+                    telefono: p.supplier?.phone || 'N/A',
+                    facturas_pendientes: 0,
+                    saldo_pendiente_usd: 0,
+                    referencias: []
+                };
+                curr.facturas_pendientes += 1;
+                curr.saldo_pendiente_usd += bal;
+                if (curr.referencias.length < 4) {
+                    curr.referencias.push(p.reference || `#${p.id}`);
+                }
+                bySupplier.set(sid, curr);
+            }
+
+            const proveedores = Array.from(bySupplier.values())
+                .sort((a, b) => b.saldo_pendiente_usd - a.saldo_pendiente_usd)
+                .slice(0, limit)
+                .map((s) => ({
+                    ...s,
+                    saldo_pendiente_usd: Number(s.saldo_pendiente_usd.toFixed(2)),
+                    saldo_pendiente_ves: rate > 0 ? Number((s.saldo_pendiente_usd * rate).toFixed(2)) : undefined
+                }));
+
+            return {
+                data: {
+                    total_por_pagar_usd: Number(totalPendienteUsd.toFixed(2)),
+                    total_por_pagar_ves: rate > 0 ? Number((totalPendienteUsd * rate).toFixed(2)) : undefined,
+                    cantidad_facturas_pendientes: pendingPurchases.length,
+                    proveedores_con_deuda: proveedores
+                },
+                action: {
+                    type: 'NAVIGATE',
+                    label: '🧾 Ir a Cuentas por Pagar (Proveedores)',
+                    url: '/credits/purchases'
                 }
             };
         }

@@ -12,6 +12,13 @@ import { AiUsageService, BusinessAiUsageInfo } from './ai.usage.service';
 import { routeAiIntent } from './ai.router';
 import { AiMemoryService, PersistedAiMessage } from './ai.memory.service';
 import { AiTtsService } from './ai.tts.service';
+import {
+    TUTORIALS_SYSTEM_PROMPT_BLOCK,
+    buildTutorialNavigateAction,
+    getTutorialById,
+    isTutorialOrHowToQuestion,
+    matchTutorialVideos
+} from './ai.tutorials';
 import { resolveBusinessExchangeRate } from '@/utils';
 import { prisma } from '@/configs';
 
@@ -198,7 +205,11 @@ REGLAS ESTRICTAS DE COMPORTAMIENTO Y PRIVACIDAD:
    - Ajuste de stock por voz/chat: usa 'ejecutar_ajuste_movimiento_stock' (con confirmed=false primero para mostrar resumen de confirmación).
    - Comparar períodos ("esta semana vs semana pasada", "este mes vs mes anterior"): usa 'comparar_periodos_negocio'.
    - Órdenes de compra: usa 'consultar_ordenes_compra'.
-   - Mesas y pedidos de restaurante: usa 'consultar_estado_restaurante'.`
+   - Mesas y pedidos de restaurante: usa 'consultar_estado_restaurante'.
+   - Director Financiero (punto de equilibrio, margen real y proyecciones 7/30 días): usa 'analizar_punto_equilibrio_y_proyeccion'.
+   - Cuentas por pagar a proveedores (CxP): usa 'consultar_cuentas_por_pagar_proveedores'.
+   - Crear cliente nuevo por voz/chat: usa 'ejecutar_crear_cliente' (primero con confirmed=false).
+   - Abrir o llevar a cualquier módulo del sistema: usa 'navegar_modulo'.`
         ];
 
         if (opts.routeContextHint) {
@@ -216,6 +227,8 @@ REGLAS ESTRICTAS DE COMPORTAMIENTO Y PRIVACIDAD:
         if (opts.includeManual) {
             parts.push(OPERATIVE_MANUAL_SECTION);
         }
+
+        parts.push(TUTORIALS_SYSTEM_PROMPT_BLOCK);
 
         parts.push(`
 ============================================================
@@ -267,8 +280,12 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
                     `3. **Seleccionar Productos**: Agrega los productos del catálogo por nombre o lector de código de barras.\n` +
                     `4. **Modalidad de Venta**: Elige **Contado** o **Crédito** y selecciona el cliente correspondiente.\n` +
                     `5. **Cobrar**: Presiona **"Cobrar"** y selecciona el método de pago (Efectivo en $ USD o Bs., Punto de Venta, Pago Móvil o Transferencia).\n` +
-                    `6. **Finalizar e Imprimir**: Confirma el cobro para emitir el comprobante y descontar inventario en tiempo real.`,
-                actions: [{ type: 'NAVIGATE', label: '🛒 Ir a Ventas / POS', url: '/sales' }],
+                    `6. **Finalizar e Imprimir**: Confirma el cobro para emitir el comprobante y descontar inventario en tiempo real.\n\n` +
+                    `🎬 **Video Tutorial Recomendado:** Puedes ver el paso a paso completo en el **Video #19: Venta al Contado en el POS**.`,
+                actions: [
+                    { type: 'NAVIGATE', label: '🎬 Ver Video #19: Venta al Contado en el POS', url: '/tutorials?video=19' },
+                    { type: 'NAVIGATE', label: '🛒 Ir a Ventas / POS', url: '/sales' }
+                ],
                 subagent: AI_SUBAGENTS.OPERATIVE_TUTOR,
                 suggestedOptions: ['⏸️ ¿Cómo pausar y retomar una venta?', '❌ ¿Cómo anular una venta?', '💳 ¿Cómo vender a crédito?']
             };
@@ -281,8 +298,12 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
                     `2. **Concepto**: Escribe el título o motivo del egreso (ej: *"Pago de flete"*).\n` +
                     `3. **Categoría**: Selecciona la categoría adecuada.\n` +
                     `4. **Monto y Moneda**: Ingresa la cantidad en **$ USD** o **Bs.**.\n` +
-                    `5. **Guardar**: Presiona **"Guardar Gasto"** para registrarlo en tu balance financiero.`,
-                actions: [{ type: 'NAVIGATE', label: '💸 Ir a Gastos', url: '/expenses' }],
+                    `5. **Guardar**: Presiona **"Guardar Gasto"** para registrarlo en tu balance financiero.\n\n` +
+                    `🎬 **Video Tutorial Recomendado:** Mira el **Video #29: Control y Registro de Gastos Operativos**.`,
+                actions: [
+                    { type: 'NAVIGATE', label: '🎬 Ver Video #29: Registro de Gastos', url: '/tutorials?video=29' },
+                    { type: 'NAVIGATE', label: '💸 Ir a Gastos', url: '/expenses' }
+                ],
                 subagent: AI_SUBAGENTS.FINANCIAL_AUDITOR,
                 suggestedOptions: ['📊 ¿Cuánto se ha gastado este mes?', '🔒 ¿Cómo hacer el cierre de caja?']
             };
@@ -295,8 +316,12 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
                     `2. **Localizar**: Ubica la venta por número de comprobante, cliente o fecha.\n` +
                     `3. **Ver Detalles**: Haz clic en **"Ver Detalles"** (icono de ojo 👁️).\n` +
                     `4. **Anular**: En la parte inferior, haz clic en **"Anular Venta"**.\n` +
-                    `5. **Motivo**: Escribe el motivo y confirma (requiere Administrador).`,
-                actions: [{ type: 'NAVIGATE', label: '📄 Ir a Listado de Ventas', url: '/sales' }],
+                    `5. **Motivo**: Escribe el motivo y confirma (requiere Administrador).\n\n` +
+                    `🎬 **Video Tutorial Recomendado:** Revisa el **Video #22: Facturas PDF, Reimpresión y Notas de Crédito**.`,
+                actions: [
+                    { type: 'NAVIGATE', label: '🎬 Ver Video #22: Facturas y Notas de Crédito', url: '/tutorials?video=22' },
+                    { type: 'NAVIGATE', label: '📄 Ir a Listado de Ventas', url: '/sales' }
+                ],
                 subagent: AI_SUBAGENTS.OPERATIVE_TUTOR,
                 suggestedOptions: ['🛒 ¿Cómo hacer una venta?', '📊 Ventas de hoy']
             };
@@ -306,8 +331,12 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
             return {
                 text: `⏸️ **Guía: Pausar y Retomar Ventas en el POS**\n\n` +
                     `• **Para pausar**: En el Punto de Venta, haz clic en **"[⏸️ Pausar]"**, escribe referencia y confirma.\n` +
-                    `• **Para retomar**: Haz clic en **"[⏳ En Espera (X)]"** en la barra superior y pulsa **"Retomar Venta"**.`,
-                actions: [{ type: 'NAVIGATE', label: '🛒 Ir a Ventas / POS', url: '/sales' }],
+                    `• **Para retomar**: Haz clic en **"[⏳ En Espera (X)]"** en la barra superior y pulsa **"Retomar Venta"**.\n\n` +
+                    `🎬 **Video Tutorial Recomendado:** Mira el **Video #21: Ventas Pausadas, Modo Offline y Vuelto**.`,
+                actions: [
+                    { type: 'NAVIGATE', label: '🎬 Ver Video #21: Ventas Pausadas y Offline', url: '/tutorials?video=21' },
+                    { type: 'NAVIGATE', label: '🛒 Ir a Ventas / POS', url: '/sales' }
+                ],
                 subagent: AI_SUBAGENTS.OPERATIVE_TUTOR,
                 suggestedOptions: ['🛒 ¿Cómo hacer una venta?', '❌ ¿Cómo anular una venta?']
             };
@@ -318,8 +347,12 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
                 text: `🔒 **Guía Paso a Paso: ¿Cómo hacer el Cierre de Caja?**\n\n` +
                     `1. **Ruta**: **Cajas Registradoras** -> **Cierre de Caja**.\n` +
                     `2. **Cierre X (Parcial)**: Arqueo preliminar sin cerrar sesión.\n` +
-                    `3. **Cierre Z (Definitivo)**: Cuadra efectivo, transferencias y puntos de venta, y presiona **"Confirmar Cierre Z"**.`,
-                actions: [{ type: 'NAVIGATE', label: '🔒 Ir a Cajas Registradoras', url: '/cash-register' }],
+                    `3. **Cierre Z (Definitivo)**: Cuadra efectivo, transferencias y puntos de venta, y presiona **"Confirmar Cierre Z"**.\n\n` +
+                    `🎬 **Video Tutorial Recomendado:** Aprende todo en el **Video #18: Cierre y Cuadre de Caja (Conciliación Dual)**.`.replace('**.', '**'),
+                actions: [
+                    { type: 'NAVIGATE', label: '🎬 Ver Video #18: Cierre y Cuadre de Caja', url: '/tutorials?video=18' },
+                    { type: 'NAVIGATE', label: '🔒 Ir a Cajas Registradoras', url: '/cash-register' }
+                ],
                 subagent: AI_SUBAGENTS.FINANCIAL_AUDITOR,
                 suggestedOptions: ['📊 Consultar estado de cajas', '💸 ¿Cómo registrar un gasto?']
             };
@@ -331,8 +364,12 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
                     `⚠️ **Regla Fundamental**: El stock **NUNCA se modifica directo en el Catálogo**. Todo ajuste queda registrado formalmente en **Movimientos** (Kardex).\n\n` +
                     `1. **Ruta**: **Movimientos** -> **"+ Nuevo Movimiento"** -> **"Ajuste de Inventario"**.\n` +
                     `2. Selecciona almacén, producto, cantidad (+/-) y motivo justificativo.\n\n` +
-                    `💡 *Tip*: También puedes pedírmelo aquí (ej: *"Ajusta el stock de Harina PAN en -2 unidades por rotura"*).`,
-                actions: [{ type: 'NAVIGATE', label: '📦 Ir a Movimientos de Inventario', url: '/movements' }],
+                    `💡 *Tip*: También puedes pedírmelo aquí (ej: *"Ajusta el stock de Harina PAN en -2 unidades por rotura"*).\n\n` +
+                    `🎬 **Video Tutorial Recomendado:** Revisa el **Video #15: Depósitos y Movimientos de Inventario**.`,
+                actions: [
+                    { type: 'NAVIGATE', label: '🎬 Ver Video #15: Depósitos y Movimientos', url: '/tutorials?video=15' },
+                    { type: 'NAVIGATE', label: '📦 Ir a Movimientos de Inventario', url: '/movements' }
+                ],
                 subagent: AI_SUBAGENTS.INVENTORY_SPECIALIST,
                 suggestedOptions: ['📋 Reporte de movimientos', '⚠️ Productos con stock bajo']
             };
@@ -343,8 +380,12 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
                 text: `📦 **Guía Paso a Paso: ¿Cómo crear o registrar un producto?**\n\n` +
                     `1. **Ruta**: **Inventario** -> **+ Nuevo Producto**.\n` +
                     `2. Ingresa nombre, categoría, costo, precio en **$ USD**, código SKU y stock inicial por depósito.\n` +
-                    `3. Pulsa **"Guardar Producto"**.`,
-                actions: [{ type: 'NAVIGATE', label: '📦 Ir a Inventario', url: '/inventory' }],
+                    `3. Pulsa **"Guardar Producto"**.\n\n` +
+                    `🎬 **Video Tutorial Recomendado:** Mira el **Video #11: Categorías y Registro de Productos** (y el **Video #12** si vendes por bulto/caja).`,
+                actions: [
+                    { type: 'NAVIGATE', label: '🎬 Ver Video #11: Categorías y Productos', url: '/tutorials?video=11' },
+                    { type: 'NAVIGATE', label: '📦 Ir a Inventario', url: '/inventory' }
+                ],
                 subagent: AI_SUBAGENTS.INVENTORY_SPECIALIST,
                 suggestedOptions: ['🏷️ Inversión y valor de inventario', '🛒 ¿Cómo hacer una venta?']
             };
@@ -379,7 +420,69 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
             };
         }
 
+        if (/^(?:ver\s+)?(?:videos?\s+)?tutoriales$|academia\s+de\s+tutoriales|donde\s+estan\s+los\s+tutoriales/i.test(cleanCmd)) {
+            return {
+                text: `🎓 **Academia de Tutoriales Guardián (36 Videos Paso a Paso)**\n\nTenemos guías en video organizadas por módulo: Primeros Pasos, Configuración e Impresión, Inventario y Depósitos, Caja y Ventas POS, Clientes/Créditos, Compras/Gastos y Reportes.\n\nHaz clic abajo para abrir la Academia o dime qué módulo quieres aprender (por ejemplo: *"¿Cómo configuro tickets e impresora fiscal?"* o *"¿Cómo vender por bulto?"*).`,
+                actions: [
+                    { type: 'NAVIGATE', label: '🎓 Abrir Academia de Tutoriales (36 Videos)', url: '/tutorials' },
+                    buildTutorialNavigateAction(getTutorialById(4)!),
+                ],
+                subagent: AI_SUBAGENTS.OPERATIVE_TUTOR,
+                suggestedOptions: [
+                    '🛒 ¿Cómo hacer una venta?',
+                    '🖨️ ¿Cómo configurar tickets y fiscal?',
+                    '📦 ¿Cómo vender por bulto y detal?',
+                    '💳 ¿Cómo cobrar abonos a crédito?'
+                ]
+            };
+        }
+
+        if (isPureHowTo && isTutorialOrHowToQuestion(userMessage)) {
+            const matched = matchTutorialVideos(userMessage, 2);
+            if (matched.length > 0) {
+                const primary = matched[0];
+                const videoLines = matched
+                    .map((v) => `• **Video #${v.id} — ${v.title}** (${v.category}): ${v.description}`)
+                    .join('\n');
+                return {
+                    text: `🎬 **Tutoriales Recomendados en Guardián**\n\n${videoLines}\n\nHaz clic en el botón de abajo para abrir directamente el video en la **Academia de Tutoriales**.`,
+                    actions: [
+                        ...matched.map(buildTutorialNavigateAction),
+                        { type: 'NAVIGATE', label: '🎓 Ver todos los tutoriales', url: '/tutorials' },
+                    ],
+                    subagent: AI_SUBAGENTS.OPERATIVE_TUTOR,
+                    suggestedOptions: [
+                        '🎓 Ver videos tutoriales',
+                        '📊 ¿Cómo me fue en ventas hoy?',
+                        '💵 Consultar Tasa Oficial BCV'
+                    ]
+                };
+            }
+        }
+
         return null;
+    }
+
+    private appendAutoTutorialActions(
+        userMessage: string,
+        replyText: string,
+        collectedActions: AiChatAction[]
+    ) {
+        const alreadyHasTutorial = collectedActions.some(
+            (a) => a.type === 'NAVIGATE' && typeof a.url === 'string' && a.url.includes('/tutorials')
+        );
+        if (alreadyHasTutorial) return;
+
+        if (!isTutorialOrHowToQuestion(userMessage) && !/video\s*#\d+|academia de tutoriales/i.test(replyText || '')) {
+            return;
+        }
+
+        const matched = matchTutorialVideos(`${userMessage} ${replyText}`, 2);
+        if (matched.length > 0) {
+            for (const tut of matched) {
+                collectedActions.push(buildTutorialNavigateAction(tut));
+            }
+        }
     }
 
     private resolveSubagentAndSuggestions(
@@ -805,6 +908,7 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
 
         const cleanCmd = (userMessage || '').trim().toLowerCase();
         const resolved = this.resolveSubagentAndSuggestions(executedToolNames, cleanCmd, state.dynamicSuggestedOptions);
+        this.appendAutoTutorialActions(userMessage, finalReplyText, collectedActions);
 
         const response: AiChatResponse = {
             text: finalReplyText || state.lastToolFallbackText || (executedToolNames.length > 0 ? 'Operación ejecutada exitosamente.' : 'Disculpa, no pude procesar la solicitud.'),
@@ -1010,6 +1114,7 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
 
         const cleanCmd = (params.userMessage || '').trim().toLowerCase();
         const resolved = this.resolveSubagentAndSuggestions(executedToolNames, cleanCmd, state.dynamicSuggestedOptions);
+        this.appendAutoTutorialActions(params.userMessage, finalText, collectedActions);
 
         const response: AiChatResponse = {
             text: finalText,
