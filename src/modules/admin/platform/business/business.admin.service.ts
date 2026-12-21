@@ -305,6 +305,54 @@ export class BusinessAdminService {
   }
 
   /**
+   * PATCH /api/v1/admin/business/:id/welcome-sent
+   * Marca la bienvenida como enviada (una sola vez, idempotente).
+   */
+  async markWelcomeSent(businessId: number) {
+    try {
+      const existing = await prisma.business.findUnique({
+        where: { id: businessId },
+        select: { id: true, welcomeSentAt: true },
+      });
+
+      if (!existing) {
+        return {
+          message: 'Negocio no encontrado',
+          status: 404,
+          data: null,
+        };
+      }
+
+      if (existing.welcomeSentAt) {
+        return {
+          message: 'La bienvenida ya había sido enviada anteriormente',
+          status: 200,
+          data: existing,
+        };
+      }
+
+      const updated = await prisma.business.update({
+        where: { id: businessId },
+        data: { welcomeSentAt: new Date() },
+        select: { id: true, welcomeSentAt: true },
+      });
+
+      return {
+        message: 'Bienvenida registrada exitosamente',
+        status: 200,
+        data: updated,
+      };
+    } catch (error) {
+      console.error('BusinessAdminService.markWelcomeSent error:', error);
+      return {
+        message: 'Error al registrar el envío de bienvenida',
+        status: 500,
+        data: null,
+      };
+    }
+  }
+
+  /**
    * DELETE /api/v1/admin/business/:id
    * Elimina permanentemente un negocio y TODOS sus registros asociados.
    * Usa $transaction para garantizar atomicidad.
