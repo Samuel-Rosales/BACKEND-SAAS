@@ -165,6 +165,7 @@ model Business {
   accountingConfig         Json?   // Configuración opcional de módulos contables, fiscales (SENIAT/Alcaldía), nómina y proyecciones
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  welcomeSentAt DateTime? // Fecha en que el Super Admin envió la bienvenida por WhatsApp (solo una vez)
 
   // CONFIGURACIÓN DE TASA
   // Define de dónde sacaremos el valor para mostrar en el Frontend hoy
