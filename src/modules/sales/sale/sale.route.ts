@@ -79,6 +79,13 @@ router.post(
     controller.addPayment
 );
 
+// 5b. Anular Abono Individual (auditoría lógica + recálculo de cuotas, saldo, deuda y caja)
+router.post(
+    '/:id/sale-payment/:paymentId/void',
+    requireBusinessPermission('CREDITS_SALES_COLLECT'),
+    controller.voidPayment
+);
+
 router.post(
     '/:id/cancel',
     requireBusinessPermission('SALES_WRITE'),

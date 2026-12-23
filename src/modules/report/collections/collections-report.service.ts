@@ -126,6 +126,7 @@ export class CollectionsReportService {
                 // 2. Total cobrado EN el período (pagos recibidos para ventas a crédito con conversión de moneda a USD)
                 prisma.salePayment.findMany({
                     where: {
+                        voidedAt: null,
                         sale: {
                             businessId,
                             conditions: 'CREDIT',
@@ -507,6 +508,7 @@ export class CollectionsReportService {
         try {
             const payments = await prisma.salePayment.findMany({
                 where: {
+                    voidedAt: null,
                     sale: {
                         businessId,
                         conditions: 'CREDIT',
@@ -723,6 +725,7 @@ export class CollectionsReportService {
         try {
             const allPayments = await prisma.salePayment.findMany({
                 where: {
+                    voidedAt: null,
                     sale: {
                         businessId,
                         status: 'COMPLETED',

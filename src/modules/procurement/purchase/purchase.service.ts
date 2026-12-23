@@ -1,7 +1,7 @@
 import { prisma } from '@/configs';
 import { AdjustPurchaseInterface, CreatePaymentDto, CreatePurchaseInterface, FindPurchasesQuery } from './interfaces';
 import { Conditions, Currency, InstallmentStatus, MovementType, PaymentStatus, ProductType, PurchaseStatus } from '@prisma/client';
-import { BusinessError, calculatePriceWithMarkup, resolveBusinessExchangeRate, updateRecursiveRecipeCosts } from '@/utils';
+import { BusinessError, calculatePriceWithMarkup, resolveBusinessExchangeRate, updateRecursiveRecipeCosts, convertPaymentToUsd, computeRevertedBalanceAndStatus, computeInstallmentRebuildUpdates } from '@/utils';
 import { Decimal } from '@prisma/client/runtime/client';
 
 const NON_PERISHABLE_DATE = new Date('2099-12-31');
@@ -582,6 +582,7 @@ export class PurchaseService {
                         }
                     },
                     payments: {
+                        where: { voidedAt: null },
                         include: { paymentMethod: { select: { name: true } } }
                     }
                 }
@@ -678,6 +679,7 @@ export class PurchaseService {
                         paymentMethodId: data.paymentMethodId,
                         exchangeRateId: currentRateRecord.id,
                         amount: new Decimal(data.amount), // Guardamos el monto original (ej: 1000 Bs)
+                        amountUsd: paymentInBaseCurrency,
                         reference: data.reference || "N/A"
                     }
                 });
@@ -913,7 +915,7 @@ export class PurchaseService {
                 return { status: 404, message: 'Compra no encontrada', data: null };
             }
 
-            // 2. Buscar Pagos Realizados (Historial)
+            // 2. Buscar Pagos Realizados (incluye anulados para auditoría)
             const payments = await prisma.purchasePayment.findMany({
                 where: { purchaseId },
                 include: {
@@ -924,6 +926,15 @@ export class PurchaseService {
                 },
                 orderBy: { paymentDate: 'desc' } // Cronología inversa
             });
+
+            const voiderIds = Array.from(new Set(payments.map(p => p.voidedByMemberId).filter((v): v is number => Boolean(v))));
+            const voiderMembers = voiderIds.length > 0
+                ? await prisma.businessMember.findMany({
+                    where: { id: { in: voiderIds } },
+                    select: { id: true, user: { select: { name: true } } }
+                })
+                : [];
+            const voiderNameMap = new Map<number, string>(voiderMembers.map(m => [m.id, m.user.name]));
 
             // 3. Cálculos Financieros del Resumen
             const totalCost = Number(purchase.totalCost);
@@ -936,9 +947,12 @@ export class PurchaseService {
                 const originalAmount = Number(p.amount);
 
                 // Calculamos el equivalente en USD (Moneda Base)
-                const usdEquivalent = p.paymentMethod.currency === 'VES'
-                    ? originalAmount / rate
-                    : originalAmount;
+                const usdEquivalent = convertPaymentToUsd({
+                    amount: p.amount,
+                    currency: p.paymentMethod.currency,
+                    exchangeRate: rate,
+                    storedAmountUsd: p.amountUsd
+                }).toNumber();
 
                 return {
                     id: p.id,
@@ -952,7 +966,11 @@ export class PurchaseService {
                     // ✅ Mismos nombres que en Ventas
                     originalAmount: originalAmount,
                     rateUsed: rate,
-                    usdEquivalent: Number(usdEquivalent.toFixed(2))
+                    usdEquivalent: Number(usdEquivalent.toFixed(2)),
+                    isVoided: Boolean(p.voidedAt),
+                    voidedAt: p.voidedAt,
+                    voidReason: p.voidReason,
+                    voidedByName: p.voidedByMemberId ? (voiderNameMap.get(p.voidedByMemberId) ?? null) : null
                 };
             });
 
@@ -1106,6 +1124,120 @@ export class PurchaseService {
         }
     }
 
+    async voidPayment(
+        businessId: number,
+        purchaseId: number,
+        paymentId: number,
+        actor: { memberId: number },
+        reason?: string
+    ) {
+        try {
+            const cleanReason = (reason || '').trim();
+            if (cleanReason.length < 5) {
+                throw new BusinessError('Debes indicar el motivo de la anulación (mínimo 5 caracteres).', 400);
+            }
+
+            const result = await prisma.$transaction(async (tx) => {
+                const purchase = await tx.purchase.findUnique({
+                    where: { id: purchaseId, businessId },
+                    include: {
+                        installments: { orderBy: [{ dueDate: 'asc' }, { number: 'asc' }] },
+                        business: { select: { copExchangeRate: true } },
+                    },
+                });
+
+                if (!purchase) throw new BusinessError('Compra no encontrada.', 404);
+                if (purchase.status === PurchaseStatus.CANCELLED) {
+                    throw new BusinessError('No se puede anular un abono de una compra ya anulada.', 400);
+                }
+
+                const payment = await tx.purchasePayment.findFirst({
+                    where: { id: paymentId, purchaseId },
+                    include: {
+                        paymentMethod: { select: { name: true, currency: true } },
+                        exchangeRate: { select: { rate: true } },
+                    },
+                });
+
+                if (!payment) throw new BusinessError('Abono no encontrado en esta compra.', 404);
+                if (payment.voidedAt) throw new BusinessError('Este abono ya fue anulado anteriormente.', 400);
+
+                const voidedUsd = convertPaymentToUsd({
+                    amount: payment.amount,
+                    currency: payment.paymentMethod.currency,
+                    exchangeRate: payment.exchangeRate.rate,
+                    copExchangeRate: (purchase.business as any)?.copExchangeRate,
+                    storedAmountUsd: payment.amountUsd,
+                });
+
+                const voidedUpdate = await tx.purchasePayment.updateMany({
+                    where: { id: payment.id, voidedAt: null },
+                    data: {
+                        voidedAt: new Date(),
+                        voidedByMemberId: actor.memberId,
+                        voidReason: cleanReason,
+                    },
+                });
+                if (voidedUpdate.count === 0) {
+                    throw new BusinessError('Este abono ya fue anulado anteriormente.', 409);
+                }
+
+                const activePaymentsCount = await tx.purchasePayment.count({
+                    where: { purchaseId, voidedAt: null },
+                });
+
+                const { newBalance, newStatus } = computeRevertedBalanceAndStatus({
+                    totalDocumentAmount: new Decimal(purchase.totalCost),
+                    currentRemainingBalance: new Decimal(purchase.remainingBalance),
+                    voidedUsd,
+                    activePaymentsCount,
+                });
+
+                await tx.purchase.update({
+                    where: { id: purchaseId },
+                    data: {
+                        remainingBalance: newBalance,
+                        paymentStatus: newStatus,
+                    },
+                });
+
+                if (purchase.conditions === Conditions.CREDIT && purchase.installments.length > 0) {
+                    const instUpdates = computeInstallmentRebuildUpdates(purchase.installments, newBalance);
+                    for (const u of instUpdates) {
+                        await tx.purchaseInstallment.update({
+                            where: { id: u.id },
+                            data: {
+                                amountPaid: u.amountPaid,
+                                status: u.status,
+                                paidAt: u.paidAt,
+                            },
+                        });
+                    }
+                }
+
+                return {
+                    paymentId: payment.id,
+                    purchaseId,
+                    voidedUsd: voidedUsd.toNumber(),
+                    newBalance: newBalance.toNumber(),
+                    newStatus,
+                };
+            });
+
+            return {
+                status: 200,
+                message: `Abono a proveedor anulado ($${result.voidedUsd.toFixed(2)}). Saldo y cuotas recalculados correctamente.`,
+                data: result,
+            };
+        } catch (error: any) {
+            if (error instanceof BusinessError) {
+                return { status: error.status, message: error.message, data: null };
+            }
+            console.error('Error al anular abono de compra:', error);
+            return { status: 500, message: error.message || 'Error interno al anular abono de compra', data: null };
+        }
+    }
+
     async adjustPurchase(businessId: number, purchaseId: number, memberId: number, data: AdjustPurchaseInterface) {
         try {
             const result = await prisma.$transaction(async (tx) => {
@@ -1121,6 +1253,7 @@ export class PurchaseService {
                         },
                         tax: true,
                         payments: {
+                            where: { voidedAt: null },
                             include: {
                                 paymentMethod: true,
                                 exchangeRate: true

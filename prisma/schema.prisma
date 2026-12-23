@@ -799,6 +799,11 @@ model SalePayment {
   
   cashRegisterId  Int? 
   cashRegister    CashRegister? @relation(fields: [cashRegisterId], references: [id])
+
+  amountUsd        Decimal?  @db.Decimal(15, 2) // Equivalente exacto en USD al momento del pago (null en legacy)
+  voidedAt         DateTime?                    // Anulación lógica (null = activo)
+  voidedByMemberId Int?                         // BusinessMember.id que anuló el abono
+  voidReason       String?                      // Motivo de anulación
   
   sale         Sale         @relation(fields: [saleId], references: [id])
 }
@@ -908,6 +913,11 @@ model PurchasePayment {
   exchangeRateId  Int
   reference       String? // Nro de referencia bancaria
   paymentDate     DateTime      @default(now())
+
+  amountUsd        Decimal?  @db.Decimal(15, 2) // Equivalente exacto en USD al momento del pago (null en legacy)
+  voidedAt         DateTime?                    // Anulación lógica (null = activo)
+  voidedByMemberId Int?                         // BusinessMember.id que anuló el abono
+  voidReason       String?                      // Motivo de anulación
 
   purchase     Purchase     @relation(fields: [purchaseId], references: [id])
   exchangeRate ExchangeRate @relation(fields: [exchangeRateId], references: [id])

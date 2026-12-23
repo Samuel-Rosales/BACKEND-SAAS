@@ -113,6 +113,7 @@ export class CashRegisterReportService {
                         {
                             payments: {
                                 some: {
+                                    voidedAt: null,
                                     sale: {
                                         businessId,
                                         status: { not: 'CANCELLED' },
@@ -135,6 +136,7 @@ export class CashRegisterReportService {
             // Fetch all sale payments for sales in the date range (aligned with getSellersReport)
             const payments = await prisma.salePayment.findMany({
                 where: {
+                    voidedAt: null,
                     sale: {
                         businessId,
                         status: { not: 'CANCELLED' },
@@ -534,6 +536,7 @@ export class CashRegisterReportService {
                 },
                 include: {
                     payments: {
+                        where: { voidedAt: null },
                         include: {
                             paymentMethod: true,
                             exchangeRate: true
@@ -562,6 +565,7 @@ export class CashRegisterReportService {
                 include: {
                     payments: {
                         where: {
+                            voidedAt: null,
                             sale: {
                                 status: { not: 'CANCELLED' }
                             }

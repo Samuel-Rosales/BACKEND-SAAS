@@ -142,6 +142,7 @@ export class PurchasePaymentService {
         try {
             
             const whereClause: any = {
+                voidedAt: null,
                 purchase: {
                     businessId: businessId
                 }
@@ -286,6 +287,7 @@ export class PurchasePaymentService {
             const existing = await prisma.purchasePayment.findFirst({
                 where: {
                     id: id,
+                    voidedAt: null,
                     purchase: {
                         businessId: businessId
                     }
@@ -431,14 +433,10 @@ export class PurchasePaymentService {
                 };
             }
 
-            // Eliminar
-            await prisma.purchasePayment.delete({
-                where: { id: id }
-            });
-
+            // Seguridad contable: no permitir borrado físico directo sin recalcular cuotas/saldo
             return {
-                message: 'Pago de compra eliminado exitosamente',
-                status: 200,
+                message: 'Por seguridad contable, use el endpoint POST /procurement/purchase/:id/purchase-payment/:paymentId/void para anular un abono con auditoría y recálculo de cuotas.',
+                status: 400,
                 data: null
             };
 

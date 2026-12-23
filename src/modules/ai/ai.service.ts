@@ -147,6 +147,41 @@ RUTAS Y PROCEDIMIENTOS CLAVE DEL SISTEMA:
 10. ¿CÓMO EXPORTAR EL REPORTE DE MOVIMIENTOS A EXCEL O PDF?
    - Ruta: Reportes -> Reporte de Movimientos, o pidiéndolo aquí mismo al asistente ('generar_exportacion_movimientos').`;
 
+const WRITE_CONFIRM_REQUIRED_TOOLS = new Set<string>([
+    'ejecutar_abonar_a_cliente',
+    'ejecutar_crear_venta',
+    'ejecutar_crear_gasto',
+    'ejecutar_cambiar_precio_producto',
+    'ejecutar_crear_producto',
+    'ejecutar_ajuste_movimiento_stock',
+    'ejecutar_crear_cliente'
+]);
+
+const isExplicitUserConfirmation = (rawMessage: string): boolean => {
+    const clean = (rawMessage || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (!clean) return false;
+
+    // 1. Texto exacto generado por los botones ACTION_CONFIRM del widget (prioridad sobre nombres de producto/cliente)
+    if (/^(si\s+)?(confirmo y autorizo|confirmo la operacion|confirmo el abono|confirmo la venta|confirmo el gasto|confirmo el ajuste|confirmo el cambio|confirmo cambiar|confirmo crear|confirmo registrar)\b/.test(clean)) {
+        return true;
+    }
+
+    // 2. Para texto libre escrito por el usuario: rechazar negaciones o solicitudes de modificación
+    if (/\b(no|cancelar|cancela|deten|detener|espera|pausa|alto|pero|mejor|cambia|cambiar|modifica|modificar|corrige|corregir|equivoc|error|otro|otra)\b/.test(clean)) {
+        return false;
+    }
+
+    // 3. Confirmaciones cortas explícitas escritas manualmente por el usuario
+    return /^(si|si confirmo|confirmo|confirmado|confirmar|autorizo|adelante|aprobado|dale|ok|okay|de acuerdo|procede|procesa|procesalo|ejecuta|ejecutalo|hazlo|correcto|exacto|si dale|si hazlo|si procede|si ejecutalo|si procesalo|si autorizo|listo dale|listo confirmo)$/.test(clean);
+};
+
 export class AiService {
     private apiKey: string;
     private primaryModel: string;
@@ -734,6 +769,27 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
         }
     }
 
+    private async canExecuteConfirmedWriteTool(params: {
+        businessId: number;
+        userId?: number;
+        userMessage: string;
+        hasAttachments: boolean;
+    }): Promise<boolean> {
+        if (params.hasAttachments) return false;
+        if (!isExplicitUserConfirmation(params.userMessage)) return false;
+        if (!params.userId) return false;
+
+        try {
+            const recent = await this.memoryService.getHistory(params.businessId, params.userId, 4);
+            if (!recent.length) return false;
+            const lastMsg = recent[recent.length - 1];
+            if (lastMsg.role !== 'model') return false;
+            return Array.isArray(lastMsg.actions) && lastMsg.actions.some(a => a.type === 'ACTION_CONFIRM');
+        } catch {
+            return false;
+        }
+    }
+
     private async persistResponseTurn(params: {
         businessId: number;
         userId?: number;
@@ -828,6 +884,13 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
 
         const loopContents: any[] = [...ctx.contents];
         let finalReplyText = '';
+        const serverAllowsConfirmedWrite = await this.canExecuteConfirmedWriteTool({
+            businessId,
+            userId,
+            userMessage,
+            hasAttachments
+        });
+        let confirmationConsumedInTurn = false;
 
         const MAX_TOOL_ROUNDS = 3;
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
@@ -861,11 +924,22 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
 
             for (const fc of functionCalls) {
                 const toolName = fc.functionCall.name;
-                const toolArgs = fc.functionCall.args || {};
+                const rawToolArgs = fc.functionCall.args || {};
+                let effectiveToolArgs = rawToolArgs;
+
+                if (WRITE_CONFIRM_REQUIRED_TOOLS.has(toolName)) {
+                    if (rawToolArgs.confirmed === true && (!serverAllowsConfirmedWrite || confirmationConsumedInTurn)) {
+                        console.warn(`[Guardián AI Guard] Bloqueada ejecución directa sin confirmación previa del usuario en ${toolName} (businessId=${businessId}, userId=${userId}). Forzando confirmed=false.`);
+                        effectiveToolArgs = { ...rawToolArgs, confirmed: false };
+                    } else if (rawToolArgs.confirmed === true && serverAllowsConfirmedWrite && !confirmationConsumedInTurn) {
+                        confirmationConsumedInTurn = true;
+                    }
+                }
+
                 executedToolNames.push(toolName);
 
                 try {
-                    const toolResult = await executeAiTool(toolName, toolArgs, businessId, tzOffset, userId, ctx.userContext);
+                    const toolResult = await executeAiTool(toolName, effectiveToolArgs, businessId, tzOffset, userId, ctx.userContext);
                     this.collectToolResult(toolResult, collectedActions, roundStatuses, state);
                     toolResultsParts.push({
                         functionResponse: {
@@ -1004,6 +1078,13 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
 
         const loopContents: any[] = [...ctx.contents];
         let finalReplyText = '';
+        const serverAllowsConfirmedWrite = await this.canExecuteConfirmedWriteTool({
+            businessId: params.businessId,
+            userId: params.userId,
+            userMessage: params.userMessage,
+            hasAttachments
+        });
+        let confirmationConsumedInTurn = false;
 
         const streamRoundWithFallback = async (payload: any): Promise<{ parts: any[]; model: string }> => {
             const candidateModels = [this.primaryModel, ...this.fallbackModels.filter(m => m !== this.primaryModel)];
@@ -1057,12 +1138,23 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
 
             for (const fc of functionCalls) {
                 const toolName = fc.functionCall.name;
-                const toolArgs = fc.functionCall.args || {};
+                const rawToolArgs = fc.functionCall.args || {};
+                let effectiveToolArgs = rawToolArgs;
+
+                if (WRITE_CONFIRM_REQUIRED_TOOLS.has(toolName)) {
+                    if (rawToolArgs.confirmed === true && (!serverAllowsConfirmedWrite || confirmationConsumedInTurn)) {
+                        console.warn(`[Guardián AI Stream Guard] Bloqueada ejecución directa sin confirmación previa del usuario en ${toolName} (businessId=${params.businessId}, userId=${params.userId}). Forzando confirmed=false.`);
+                        effectiveToolArgs = { ...rawToolArgs, confirmed: false };
+                    } else if (rawToolArgs.confirmed === true && serverAllowsConfirmedWrite && !confirmationConsumedInTurn) {
+                        confirmationConsumedInTurn = true;
+                    }
+                }
+
                 executedToolNames.push(toolName);
                 onEvent({ type: 'status', text: TOOL_STATUS_LABELS[toolName] || `Ejecutando ${toolName}...` });
 
                 try {
-                    const toolResult = await executeAiTool(toolName, toolArgs, params.businessId, tzOffset, params.userId, ctx.userContext);
+                    const toolResult = await executeAiTool(toolName, effectiveToolArgs, params.businessId, tzOffset, params.userId, ctx.userContext);
                     this.collectToolResult(toolResult, collectedActions, roundStatuses, state);
                     toolResultsParts.push({
                         functionResponse: {

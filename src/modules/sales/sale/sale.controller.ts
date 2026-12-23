@@ -487,4 +487,49 @@ export class SaleController {
             });
         }
     }
+
+    async voidPayment(req: Request, res: Response) {
+        try {
+            const { businessId, membershipId, roleCode, isSuperAdmin } = req.user;
+            const saleId = Number(req.params.id);
+            const paymentId = Number(req.params.paymentId);
+            const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+
+            if (!businessId || !membershipId) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'Falta el ID de la empresa o del miembro en la sesión.',
+                    data: null
+                });
+            }
+
+            if (isNaN(saleId) || isNaN(paymentId)) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'Los IDs de venta y abono deben ser números válidos.',
+                    data: null
+                });
+            }
+
+            const { data, message, status } = await service.voidPayment(
+                businessId,
+                saleId,
+                paymentId,
+                { memberId: membershipId, roleCode, isSuperAdmin },
+                reason
+            );
+
+            return res.status(status).json({
+                data,
+                message
+            });
+        } catch (error) {
+            console.error('Error en SaleController.voidPayment:', error);
+            return res.status(500).json({
+                status: 500,
+                message: 'Error interno al anular el abono',
+                data: null
+            });
+        }
+    }
 }

@@ -2,7 +2,7 @@ import { prisma } from '@/configs';
 import { CreateSaleInterface, CreateSalePaymentDto, UpdateSaleInterface } from './interfaces';
 import { PaymentStatus, Conditions, SaleStatus, SaleType, ProductType, Prisma, MovementType, Currency, InstallmentStatus, QuotationStatus, CashStatus } from '@prisma/client';
 import { BusinessError } from '@/utils/catch-errors.util';
-import { computeClientDebt, resolveBusinessExchangeRate, canAccessBusinessPermission } from '@/utils';
+import { computeClientDebt, resolveBusinessExchangeRate, canAccessBusinessPermission, convertPaymentToUsd, computeRevertedBalanceAndStatus, computeInstallmentRebuildUpdates } from '@/utils';
 import { Decimal } from '@prisma/client/runtime/client';
 
 const EPSILON = 0.02;
@@ -1086,7 +1086,7 @@ export class SaleService {
                         client: { select: { name: true, ci: true } },
                         member: { include: { user: { select: { name: true } } } },
                         exchangeRate: { select: { rate: true } },
-                        payments: { select: { paymentMethod: { select: { name: true } } } },
+                        payments: { where: { voidedAt: null }, select: { paymentMethod: { select: { name: true } } } },
                         _count: { select: { items: true } }
                     }
                 }),
@@ -1164,6 +1164,7 @@ export class SaleService {
                         }
                     },
                     payments: {
+                        where: { voidedAt: null },
                         include: {
                             paymentMethod: { select: { id: true, name: true, type: true, currency: true } },
                             exchangeRate: { select: { rate: true } }
@@ -1468,6 +1469,7 @@ export class SaleService {
                         paymentMethodId: data.paymentMethodId,
                         exchangeRateId: exchangeRate.id,
                         amount: new Decimal(data.amount), // Guardamos el monto original
+                        amountUsd: paymentInBaseCurrency,
                         reference: data.reference || "N/A",
                         paymentProofUrl: data.paymentProofUrl,
                         cashRegisterId: targetRegisterId
@@ -1720,6 +1722,7 @@ export class SaleService {
                             paymentMethodId: paymentMethod.id,
                             exchangeRateId: exchangeRate.id,
                             amount: allocOrig,
+                            amountUsd: allocUsd,
                             reference: data.reference ? `${data.reference} [Abono Global]` : '[Abono Global]',
                             paymentProofUrl: data.paymentProofUrl,
                             cashRegisterId: targetRegisterId,
@@ -1932,39 +1935,57 @@ export class SaleService {
                 return { status: 404, message: 'Venta no encontrada', data: null };
             }
 
-            // 2. Get Payments (Same as before)
+            // 2. Get Payments (incluye anulados para trazabilidad de auditoría)
             const payments = await prisma.salePayment.findMany({
                 where: { saleId },
                 include: {
                     paymentMethod: { select: { name: true, type: true, currency: true } },
-                    exchangeRate: { select: { rate: true } }
+                    exchangeRate: { select: { rate: true } },
+                    cashRegister: { select: { id: true, status: true } }
                 },
                 orderBy: { date: 'desc' }
             });
 
-            // 3. Map Payments (Same logic as before)
+            const voiderIds = Array.from(new Set(payments.map(p => p.voidedByMemberId).filter((v): v is number => Boolean(v))));
+            const voiderMembers = voiderIds.length > 0
+                ? await prisma.businessMember.findMany({
+                    where: { id: { in: voiderIds } },
+                    select: { id: true, user: { select: { name: true } } }
+                })
+                : [];
+            const voiderNameMap = new Map<number, string>(voiderMembers.map(m => [m.id, m.user.name]));
+
+            // 3. Map Payments
             const formattedPayments = payments.map(p => {
                 const rate = Number(p.exchangeRate.rate);
                 const originalAmount = Number(p.amount);
                 const copRate = Number((sale.business as any)?.copExchangeRate || 4000);
-                const usdEquivalent = p.paymentMethod.currency === 'VES'
-                    ? originalAmount / rate
-                    : p.paymentMethod.currency === 'COP'
-                    ? originalAmount / copRate
-                    : originalAmount;
+                const usdEquivalent = convertPaymentToUsd({
+                    amount: p.amount,
+                    currency: p.paymentMethod.currency,
+                    exchangeRate: rate,
+                    copExchangeRate: copRate,
+                    storedAmountUsd: p.amountUsd
+                }).toNumber();
 
-                                return {
-                                    id: p.id,
-                                    date: p.date,
-                                    methodName: p.paymentMethod.name,
-                                    currency: p.paymentMethod.currency,
-                                    originalAmount,
-                                    rateUsed: rate,
-                                    usdEquivalent: Number(usdEquivalent.toFixed(2)),
-                                    reference: p.reference,
-                                    paymentProofUrl: p.paymentProofUrl
-                                };
-
+                return {
+                    id: p.id,
+                    date: p.date,
+                    methodName: p.paymentMethod.name,
+                    currency: p.paymentMethod.currency,
+                    originalAmount,
+                    rateUsed: rate,
+                    usdEquivalent: Number(usdEquivalent.toFixed(2)),
+                    reference: p.reference,
+                    paymentProofUrl: p.paymentProofUrl,
+                    cashRegisterId: p.cashRegisterId,
+                    cashRegisterStatus: p.cashRegister?.status ?? null,
+                    isBulkPayment: Boolean(p.reference && p.reference.includes('[Abono Global]')),
+                    isVoided: Boolean(p.voidedAt),
+                    voidedAt: p.voidedAt,
+                    voidReason: p.voidReason,
+                    voidedByName: p.voidedByMemberId ? (voiderNameMap.get(p.voidedByMemberId) ?? null) : null
+                };
             });
 
             // 4. ✅ Map Installments (New Section)
@@ -2115,6 +2136,145 @@ export class SaleService {
         }
     }
 
+    async voidPayment(
+        businessId: number,
+        saleId: number,
+        paymentId: number,
+        actor: { memberId: number; roleCode?: string; isSuperAdmin?: boolean },
+        reason?: string
+    ) {
+        try {
+            const cleanReason = (reason || '').trim();
+            const isOwnerOrSuper = Boolean(actor.isSuperAdmin) || actor.roleCode === 'OWNER';
+
+            const result = await prisma.$transaction(async (tx) => {
+                const sale = await tx.sale.findUnique({
+                    where: { id: saleId, businessId },
+                    include: {
+                        installments: { orderBy: [{ dueDate: 'asc' }, { number: 'asc' }] },
+                        business: { select: { copExchangeRate: true } },
+                    },
+                });
+
+                if (!sale) throw new BusinessError('Venta no encontrada', 404);
+                if (sale.status === SaleStatus.CANCELLED) {
+                    throw new BusinessError('No se puede anular un abono de una venta ya anulada.', 400);
+                }
+
+                const payment = await tx.salePayment.findFirst({
+                    where: { id: paymentId, saleId },
+                    include: {
+                        paymentMethod: { select: { name: true, currency: true } },
+                        exchangeRate: { select: { rate: true } },
+                        cashRegister: { select: { id: true, status: true } },
+                    },
+                });
+
+                if (!payment) throw new BusinessError('Abono no encontrado en esta venta.', 404);
+                if (payment.voidedAt) throw new BusinessError('Este abono ya fue anulado anteriormente.', 400);
+
+                // Protección contable para cajas cerradas
+                const isClosedRegister = payment.cashRegister?.status === CashStatus.CLOSED;
+                if (isClosedRegister && !isOwnerOrSuper) {
+                    throw new BusinessError(
+                        `Este abono pertenece a la caja cerrada #${payment.cashRegister!.id}. Solo el Dueño puede anularlo con motivo obligatorio.`,
+                        403
+                    );
+                }
+                if (cleanReason.length < 5) {
+                    throw new BusinessError(
+                        isClosedRegister
+                            ? 'Para anular un abono de caja cerrada debes indicar un motivo (mínimo 5 caracteres).'
+                            : 'Debes indicar el motivo de la anulación (mínimo 5 caracteres).',
+                        400
+                    );
+                }
+
+                const voidedUsd = convertPaymentToUsd({
+                    amount: payment.amount,
+                    currency: payment.paymentMethod.currency,
+                    exchangeRate: payment.exchangeRate.rate,
+                    copExchangeRate: (sale.business as any)?.copExchangeRate,
+                    storedAmountUsd: payment.amountUsd,
+                });
+
+                const voidedUpdate = await tx.salePayment.updateMany({
+                    where: { id: payment.id, voidedAt: null },
+                    data: {
+                        voidedAt: new Date(),
+                        voidedByMemberId: actor.memberId,
+                        voidReason: cleanReason,
+                    },
+                });
+                if (voidedUpdate.count === 0) {
+                    throw new BusinessError('Este abono ya fue anulado anteriormente.', 409);
+                }
+
+                const activePaymentsCount = await tx.salePayment.count({
+                    where: { saleId, voidedAt: null },
+                });
+
+                const { newBalance, newStatus } = computeRevertedBalanceAndStatus({
+                    totalDocumentAmount: new Decimal(sale.totalAmount),
+                    currentRemainingBalance: new Decimal(sale.remainingBalance),
+                    voidedUsd,
+                    activePaymentsCount,
+                });
+
+                await tx.sale.update({
+                    where: { id: saleId },
+                    data: {
+                        remainingBalance: newBalance,
+                        paymentStatus: newStatus,
+                    },
+                });
+
+                if (sale.conditions === Conditions.CREDIT && sale.installments.length > 0) {
+                    const instUpdates = computeInstallmentRebuildUpdates(sale.installments, newBalance);
+                    for (const u of instUpdates) {
+                        await tx.saleInstallment.update({
+                            where: { id: u.id },
+                            data: {
+                                amountPaid: u.amountPaid,
+                                status: u.status,
+                                paidAt: u.paidAt,
+                            },
+                        });
+                    }
+                }
+
+                const syncedDebt = await computeClientDebt(tx, { businessId, clientId: sale.clientId });
+                await tx.client.update({
+                    where: { id: sale.clientId },
+                    data: { currentDebt: syncedDebt },
+                });
+
+                return {
+                    paymentId: payment.id,
+                    saleId,
+                    voidedUsd: voidedUsd.toNumber(),
+                    newBalance: newBalance.toNumber(),
+                    newStatus,
+                    wasClosedRegister: isClosedRegister,
+                };
+            });
+
+            return {
+                status: 200,
+                message: result.wasClosedRegister
+                    ? `Abono anulado ($${result.voidedUsd.toFixed(2)}). Saldo actualizado; el cierre de caja histórico quedó auditado.`
+                    : `Abono anulado ($${result.voidedUsd.toFixed(2)}). Saldo y cuotas recalculados correctamente.`,
+                data: result,
+            };
+        } catch (error: any) {
+            if (error instanceof BusinessError) {
+                return { status: error.status, message: error.message, data: null };
+            }
+            console.error('Error al anular abono de venta:', error);
+            return { status: 500, message: error.message || 'Error interno al anular abono', data: null };
+        }
+    }
+
     async removeLateFee(businessId: number, saleId: number, installmentId: number) {
         try {
             return await prisma.$transaction(async (tx) => {
@@ -2209,7 +2369,7 @@ export class SaleService {
                             } 
                         },
                         creditNotes: true,
-                        payments: true // Necesitamos saber cuánto devolvemos de dinero
+                        payments: { where: { voidedAt: null } } // Solo devolver pagos activos (no anulados)
                     }
                 });
 
@@ -2502,6 +2662,7 @@ export class SaleService {
                 where: { id: saleId },
                 include: {
                     payments: {
+                        where: { voidedAt: null },
                         include: {
                             paymentMethod: true,
                             exchangeRate: true
@@ -2620,6 +2781,11 @@ export class SaleService {
                     data: {
                         paymentMethodId: newMethod.id,
                         amount: newAmount,
+                        ...(newMethod.currency === 'USD'
+                            ? { amountUsd: newAmount }
+                            : targetPayment.amountUsd === null
+                                ? {}
+                                : {}),
                         reference: data.newReference !== undefined ? data.newReference : targetPayment.reference
                     }
                 });
