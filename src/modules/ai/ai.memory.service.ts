@@ -17,7 +17,7 @@ export class AiMemoryService {
         try {
             const rows = await prisma.aiChatMessage.findMany({
                 where: { businessId, userId },
-                orderBy: { createdAt: 'desc' },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
                 take: Math.min(50, Math.max(1, limit))
             });
 
