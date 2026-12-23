@@ -2198,14 +2198,17 @@ export class SaleService {
                     storedAmountUsd: payment.amountUsd,
                 });
 
-                await tx.salePayment.update({
-                    where: { id: payment.id },
+                const voidedUpdate = await tx.salePayment.updateMany({
+                    where: { id: payment.id, voidedAt: null },
                     data: {
                         voidedAt: new Date(),
                         voidedByMemberId: actor.memberId,
                         voidReason: cleanReason,
                     },
                 });
+                if (voidedUpdate.count === 0) {
+                    throw new BusinessError('Este abono ya fue anulado anteriormente.', 409);
+                }
 
                 const activePaymentsCount = await tx.salePayment.count({
                     where: { saleId, voidedAt: null },

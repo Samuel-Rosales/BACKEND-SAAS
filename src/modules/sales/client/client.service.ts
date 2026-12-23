@@ -288,6 +288,7 @@ export class ClientService {
             }
           },
           payments: {
+            where: { voidedAt: null },
             include: {
               paymentMethod: { select: { id: true, name: true, type: true, currency: true } },
               exchangeRate: { select: { rate: true } }

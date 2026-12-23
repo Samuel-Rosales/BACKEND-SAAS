@@ -113,6 +113,7 @@ export class CashRegisterReportService {
                         {
                             payments: {
                                 some: {
+                                    voidedAt: null,
                                     sale: {
                                         businessId,
                                         status: { not: 'CANCELLED' },
@@ -535,6 +536,7 @@ export class CashRegisterReportService {
                 },
                 include: {
                     payments: {
+                        where: { voidedAt: null },
                         include: {
                             paymentMethod: true,
                             exchangeRate: true
@@ -563,6 +565,7 @@ export class CashRegisterReportService {
                 include: {
                     payments: {
                         where: {
+                            voidedAt: null,
                             sale: {
                                 status: { not: 'CANCELLED' }
                             }

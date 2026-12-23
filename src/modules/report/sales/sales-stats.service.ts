@@ -425,7 +425,7 @@ export class SalesStatsService {
                 include: {
                     client: { select: { name: true, ci: true } },
                     member: { include: { user: { select: { name: true } } } },
-                    payments: { select: { paymentMethod: { select: { name: true } } } }
+                    payments: { where: { voidedAt: null }, select: { paymentMethod: { select: { name: true } } } }
                 }
             });
 
