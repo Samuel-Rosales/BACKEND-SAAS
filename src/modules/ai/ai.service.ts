@@ -162,14 +162,14 @@ const isExplicitUserConfirmation = (rawMessage: string): boolean => {
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
-        .replace(/[^\p{L}\p{N}\s,]/gu, ' ')
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 
     if (!clean) return false;
 
     // 1. Texto exacto generado por los botones ACTION_CONFIRM del widget (prioridad sobre nombres de producto/cliente)
-    if (/^(si,?\s*)?(confirmo y autorizo|confirmo la operacion|confirmo el abono|confirmo la venta|confirmo el gasto|confirmo el ajuste|confirmo el cambio|confirmo cambiar|confirmo crear|confirmo registrar)\b/.test(clean)) {
+    if (/^(si\s+)?(confirmo y autorizo|confirmo la operacion|confirmo el abono|confirmo la venta|confirmo el gasto|confirmo el ajuste|confirmo el cambio|confirmo cambiar|confirmo crear|confirmo registrar)\b/.test(clean)) {
         return true;
     }
 
