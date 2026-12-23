@@ -15,6 +15,7 @@ export class CashRegisterService {
         const validPayments = await prisma.salePayment.findMany({
             where: {
                 cashRegisterId: registerId,
+                voidedAt: null,
                 sale: { status: { not: SaleStatus.CANCELLED } }
             },
             select: { paymentMethodId: true, amount: true }
@@ -283,6 +284,7 @@ export class CashRegisterService {
             const transactions = await prisma.salePayment.findMany({
                 where: {
                     cashRegisterId: register.id,
+                    voidedAt: null,
                     sale: { status: { not: SaleStatus.CANCELLED } }
                 },
                 include: {

@@ -54,6 +54,12 @@ router.post(
 );
 
 router.post(
+    '/:id/purchase-payment/:paymentId/void',
+    requireBusinessPermission('CREDITS_PURCHASES_PAY'),
+    controller.voidPayment
+);
+
+router.post(
     '/:id/cancel',
     requireBusinessPermission('PROCUREMENT_WRITE'),
     validator.validateId,

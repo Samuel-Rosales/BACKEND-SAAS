@@ -258,6 +258,7 @@ export class SalesStatsService {
                 // 3. Cobros Financiados por CASHEA
                 prisma.salePayment.aggregate({
                     where: {
+                        voidedAt: null,
                         sale: {
                             businessId,
                             status: { not: 'CANCELLED' },

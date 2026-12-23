@@ -154,7 +154,7 @@ export class AdvancedFinancialService {
         },
       }),
       prisma.salePayment.findMany({
-        where: { sale: { businessId, status: 'COMPLETED', deletedAt: null }, date: { gte: start, lte: end } },
+        where: { voidedAt: null, sale: { businessId, status: 'COMPLETED', deletedAt: null }, date: { gte: start, lte: end } },
         select: {
           amount: true,
           date: true,
@@ -162,7 +162,7 @@ export class AdvancedFinancialService {
         },
       }),
       prisma.purchasePayment.findMany({
-        where: { purchase: { businessId, status: { not: 'CANCELLED' } }, paymentDate: { gte: start, lte: end } },
+        where: { voidedAt: null, purchase: { businessId, status: { not: 'CANCELLED' } }, paymentDate: { gte: start, lte: end } },
         select: { amount: true },
       }),
       prisma.sale.findMany({
@@ -171,7 +171,7 @@ export class AdvancedFinancialService {
           id: true,
           totalAmount: true,
           createdAt: true,
-          payments: { select: { amount: true } },
+          payments: { where: { voidedAt: null }, select: { amount: true } },
         },
       }),
       prisma.purchase.findMany({
@@ -179,7 +179,7 @@ export class AdvancedFinancialService {
         select: {
           id: true,
           totalCost: true,
-          payments: { select: { amount: true } },
+          payments: { where: { voidedAt: null }, select: { amount: true } },
         },
       }),
       prisma.stockLot.findMany({
@@ -191,11 +191,11 @@ export class AdvancedFinancialService {
         _sum: { amountInUSD: true },
       }),
       prisma.salePayment.aggregate({
-        where: { sale: { businessId, status: 'COMPLETED', deletedAt: null } },
+        where: { voidedAt: null, sale: { businessId, status: 'COMPLETED', deletedAt: null } },
         _sum: { amount: true },
       }),
       prisma.purchasePayment.aggregate({
-        where: { purchase: { businessId, status: { not: 'CANCELLED' } } },
+        where: { voidedAt: null, purchase: { businessId, status: { not: 'CANCELLED' } } },
         _sum: { amount: true },
       }),
     ]);

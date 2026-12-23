@@ -276,4 +276,46 @@ export class PurchaseController {
             });
         }
     }
+
+    async voidPayment(req: Request, res: Response) {
+        try {
+            const { businessId, membershipId } = req.user;
+            const purchaseId = Number(req.params.id);
+            const paymentId = Number(req.params.paymentId);
+            const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+
+            if (!businessId || !membershipId) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'Falta el ID de la empresa o del miembro en la sesión.',
+                    data: null
+                });
+            }
+
+            if (isNaN(purchaseId) || isNaN(paymentId)) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'Los IDs de compra y abono deben ser números válidos.',
+                    data: null
+                });
+            }
+
+            const { data, status, message } = await service.voidPayment(
+                businessId,
+                purchaseId,
+                paymentId,
+                { memberId: Number(membershipId) },
+                reason
+            );
+
+            return res.status(status).json({ data, status, message });
+        } catch (error) {
+            console.error('Error en PurchaseController.voidPayment:', error);
+            return res.status(500).json({
+                status: 500,
+                message: 'Error interno al anular el abono de compra',
+                data: null
+            });
+        }
+    }
 }
