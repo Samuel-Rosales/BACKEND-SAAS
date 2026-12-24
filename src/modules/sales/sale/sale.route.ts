@@ -44,6 +44,20 @@ router.post(
     controller.addClientBulkPayment
 );
 
+// Expediente completo del cliente (facturas, cuotas, abonos agrupados y KPIs)
+router.get(
+    '/credit/client/:clientId/history',
+    requireBusinessPermission('SALES_READ'),
+    controller.getClientHistory
+);
+
+// Anular Abono Global (revierte todos los tramos en una sola transacción atómica)
+router.post(
+    '/credit/client/:clientId/bulk-payment/void',
+    requireBusinessPermission('CREDITS_SALES_COLLECT'),
+    controller.voidClientBulkPayment
+);
+
 // 3. Obtener una Venta por ID
 router.get(
     '/:id', 

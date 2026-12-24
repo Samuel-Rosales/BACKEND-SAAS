@@ -196,6 +196,7 @@ export class FinancialReportService {
                     WHERE s."businessId" = ${businessId}
                       AND s.status = 'COMPLETED'
                       AND s."deletedAt" IS NULL
+                      AND sp."voidedAt" IS NULL
                       AND sp.date >= ${start}
                       AND sp.date <= ${end}
                     GROUP BY pm.name, pm.type
