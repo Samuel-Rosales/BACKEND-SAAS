@@ -203,6 +203,75 @@ export class SaleController {
         }
     }
 
+    async getClientHistory(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            const clientId = Number(req.params.clientId);
+
+            if (!businessId || !clientId || isNaN(clientId)) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'ID de empresa o cliente inválido.',
+                    data: null
+                });
+            }
+
+            const { data, message, status } = await service.getClientHistory(businessId, clientId);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error en SaleController.getClientHistory:', error);
+            return res.status(500).json({
+                status: 500,
+                message: 'Error interno al obtener el historial del cliente',
+                data: null
+            });
+        }
+    }
+
+    async voidClientBulkPayment(req: Request, res: Response) {
+        try {
+            const { businessId, membershipId, roleCode, isSuperAdmin } = req.user;
+            const clientId = Number(req.params.clientId);
+            const paymentIds = Array.isArray(req.body?.paymentIds)
+                ? req.body.paymentIds.map((id: any) => Number(id)).filter((id: number) => !isNaN(id) && id > 0)
+                : [];
+            const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
+
+            if (!businessId || !membershipId || !clientId || isNaN(clientId)) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'Datos de sesión o cliente inválidos.',
+                    data: null
+                });
+            }
+
+            if (paymentIds.length === 0) {
+                return res.status(400).json({
+                    status: 400,
+                    message: 'Debes indicar los IDs de los tramos del abono global a anular.',
+                    data: null
+                });
+            }
+
+            const { data, message, status } = await service.voidClientBulkPayment(
+                businessId,
+                clientId,
+                paymentIds,
+                { memberId: membershipId, roleCode, isSuperAdmin },
+                reason
+            );
+
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error en SaleController.voidClientBulkPayment:', error);
+            return res.status(500).json({
+                status: 500,
+                message: 'Error interno al anular el abono global',
+                data: null
+            });
+        }
+    }
+
     async findCredits(req: Request, res: Response) {
         try {
 

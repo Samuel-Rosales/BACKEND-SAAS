@@ -2275,6 +2275,530 @@ export class SaleService {
         }
     }
 
+    async getClientHistory(businessId: number, clientId: number) {
+        try {
+            const [client, business, sales] = await Promise.all([
+                prisma.client.findFirst({
+                    where: { id: clientId, businessId },
+                    select: {
+                        id: true,
+                        name: true,
+                        ci: true,
+                        phone: true,
+                        address: true,
+                        email: true,
+                        currentDebt: true,
+                        isActive: true,
+                        createdAt: true,
+                    },
+                }),
+                prisma.business.findUnique({
+                    where: { id: businessId },
+                    select: { name: true, copExchangeRate: true },
+                }),
+                prisma.sale.findMany({
+                    where: { businessId, clientId },
+                    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                    include: {
+                        installments: {
+                            orderBy: [{ number: 'asc' }],
+                        },
+                        payments: {
+                            orderBy: [{ date: 'desc' }, { id: 'desc' }],
+                            include: {
+                                paymentMethod: { select: { id: true, name: true, currency: true, type: true } },
+                                exchangeRate: { select: { id: true, rate: true } },
+                                cashRegister: { select: { id: true, status: true } },
+                            },
+                        },
+                        items: {
+                            select: {
+                                id: true,
+                                quantity: true,
+                                unitPrice: true,
+                                subTotal: true,
+                                product: { select: { name: true } },
+                            },
+                        },
+                    },
+                }),
+            ]);
+
+            if (!client) {
+                return { status: 404, message: 'Cliente no encontrado', data: null };
+            }
+
+            const voidedMemberIds = Array.from(
+                new Set(
+                    sales
+                        .flatMap((s) => s.payments)
+                        .map((p) => p.voidedByMemberId)
+                        .filter((id): id is number => Boolean(id))
+                )
+            );
+            const voidedMembers = voidedMemberIds.length > 0
+                ? await prisma.businessMember.findMany({
+                    where: { id: { in: voidedMemberIds } },
+                    select: { id: true, user: { select: { name: true } } },
+                })
+                : [];
+            const memberNameMap = new Map(voidedMembers.map((m) => [m.id, m.user?.name || 'Usuario']));
+
+            const copRate = (business as any)?.copExchangeRate;
+            const nowEnd = new Date();
+            nowEnd.setHours(23, 59, 59, 999);
+
+            let totalPurchased = 0;
+            let totalPaid = 0;
+            let currentDebt = 0;
+            let overdueBalance = 0;
+
+            const counts = {
+                total: sales.length,
+                credit: 0,
+                cash: 0,
+                pending: 0,
+                partial: 0,
+                paid: 0,
+                cancelled: 0,
+            };
+
+            const flatPayments: Array<{
+                id: number;
+                saleId: number;
+                receiptNumber: number;
+                saleStatus: string;
+                paymentMethodId: number;
+                paymentMethodName: string;
+                currency: string;
+                amount: number;
+                amountUsd: number;
+                rate: number;
+                reference: string;
+                paymentProofUrl: string | null;
+                date: string;
+                dateMs: number;
+                cashRegisterId: number | null;
+                cashRegisterStatus: string | null;
+                isVoided: boolean;
+                voidedAt: string | null;
+                voidReason: string | null;
+                voidedByName: string | null;
+                isBulkTag: boolean;
+            }> = [];
+
+            const mappedSales = sales.map((s) => {
+                const isCancelled = s.status === SaleStatus.CANCELLED;
+                const totalAmount = Number(s.totalAmount || 0);
+                const remainingBalance = Number(s.remainingBalance || 0);
+                const paidOnSale = Math.max(0, totalAmount - remainingBalance);
+
+                if (isCancelled) {
+                    counts.cancelled += 1;
+                } else {
+                    totalPurchased += totalAmount;
+                    totalPaid += paidOnSale;
+                    if (s.conditions === Conditions.CREDIT) {
+                        counts.credit += 1;
+                        if (remainingBalance > 0.009) {
+                            currentDebt += remainingBalance;
+                            if (s.paymentStatus === PaymentStatus.PARTIAL) counts.partial += 1;
+                            else counts.pending += 1;
+
+                            const saleOverdue = s.installments
+                                .filter((i) => (i.status === 'PENDING' || i.status === 'PARTIAL') && new Date(i.dueDate) < nowEnd)
+                                .reduce((acc, i) => acc + Math.max(0, Number(i.amount) - Number(i.amountPaid || 0)), 0);
+                            overdueBalance += saleOverdue;
+                        } else {
+                            counts.paid += 1;
+                        }
+                    } else {
+                        counts.cash += 1;
+                        counts.paid += 1;
+                    }
+                }
+
+                for (const p of s.payments) {
+                    const usdVal = convertPaymentToUsd({
+                        amount: p.amount,
+                        currency: p.paymentMethod.currency,
+                        exchangeRate: p.exchangeRate.rate,
+                        copExchangeRate: copRate,
+                        storedAmountUsd: p.amountUsd,
+                    }).toNumber();
+
+                    const d = new Date(p.date);
+                    flatPayments.push({
+                        id: p.id,
+                        saleId: s.id,
+                        receiptNumber: s.receiptNumber,
+                        saleStatus: s.status,
+                        paymentMethodId: p.paymentMethodId,
+                        paymentMethodName: p.paymentMethod.name,
+                        currency: p.paymentMethod.currency,
+                        amount: Number(p.amount),
+                        amountUsd: Number(usdVal.toFixed(2)),
+                        rate: Number(p.exchangeRate.rate),
+                        reference: p.reference || '',
+                        paymentProofUrl: p.paymentProofUrl || null,
+                        date: d.toISOString(),
+                        dateMs: d.getTime(),
+                        cashRegisterId: p.cashRegisterId ?? null,
+                        cashRegisterStatus: p.cashRegister?.status ?? null,
+                        isVoided: Boolean(p.voidedAt),
+                        voidedAt: p.voidedAt ? new Date(p.voidedAt).toISOString() : null,
+                        voidReason: p.voidReason || null,
+                        voidedByName: p.voidedByMemberId ? (memberNameMap.get(p.voidedByMemberId) || null) : null,
+                        isBulkTag: (p.reference || '').includes('[Abono Global]'),
+                    });
+                }
+
+                return {
+                    id: s.id,
+                    receiptNumber: s.receiptNumber,
+                    createdAt: s.createdAt,
+                    conditions: s.conditions,
+                    status: s.status,
+                    paymentStatus: s.paymentStatus,
+                    totalAmount: Number(totalAmount.toFixed(2)),
+                    remainingBalance: Number(remainingBalance.toFixed(2)),
+                    paidAmount: Number(paidOnSale.toFixed(2)),
+                    itemsCount: s.items.length,
+                    installments: s.installments.map((i) => ({
+                        id: i.id,
+                        number: i.number,
+                        dueDate: i.dueDate,
+                        amount: Number(i.amount),
+                        amountPaid: Number(i.amountPaid || 0),
+                        status: i.status,
+                    })),
+                    paymentsCount: s.payments.length,
+                    activePaymentsCount: s.payments.filter((p) => !p.voidedAt).length,
+                };
+            });
+
+            // Ordenar pagos del más reciente al más antiguo y agrupar los [Abono Global]
+            flatPayments.sort((a, b) => b.dateMs - a.dateMs || b.id - a.id);
+
+            const paymentGroups: Array<{
+                groupKey: string;
+                isBulk: boolean;
+                paymentIds: number[];
+                date: string;
+                totalAmount: number;
+                totalAmountUsd: number;
+                currency: string;
+                paymentMethodName: string;
+                reference: string;
+                paymentProofUrl: string | null;
+                cashRegisterId: number | null;
+                cashRegisterStatus: string | null;
+                hasClosedRegister: boolean;
+                isVoided: boolean;
+                voidedAt: string | null;
+                voidReason: string | null;
+                voidedByName: string | null;
+                allocations: Array<{
+                    paymentId: number;
+                    saleId: number;
+                    receiptNumber: number;
+                    amount: number;
+                    amountUsd: number;
+                    isVoided: boolean;
+                }>;
+            }> = [];
+
+            const visited = new Set<number>();
+            for (const p of flatPayments) {
+                if (visited.has(p.id)) continue;
+
+                if (p.isBulkTag) {
+                    const siblings = flatPayments.filter(
+                        (cand) =>
+                            !visited.has(cand.id) &&
+                            cand.isBulkTag &&
+                            cand.paymentMethodId === p.paymentMethodId &&
+                            cand.reference === p.reference &&
+                            cand.cashRegisterId === p.cashRegisterId &&
+                            cand.isVoided === p.isVoided &&
+                            Math.abs(cand.dateMs - p.dateMs) <= 15000
+                    );
+                    siblings.forEach((s) => visited.add(s.id));
+
+                    const totalAmount = siblings.reduce((sum, x) => sum + x.amount, 0);
+                    const totalAmountUsd = siblings.reduce((sum, x) => sum + x.amountUsd, 0);
+                    const hasClosedRegister = siblings.some((x) => x.cashRegisterStatus === CashStatus.CLOSED);
+                    paymentGroups.push({
+                        groupKey: `bulk-${p.id}`,
+                        isBulk: true,
+                        paymentIds: siblings.map((s) => s.id),
+                        date: p.date,
+                        totalAmount: Number(totalAmount.toFixed(2)),
+                        totalAmountUsd: Number(totalAmountUsd.toFixed(2)),
+                        currency: p.currency,
+                        paymentMethodName: p.paymentMethodName,
+                        reference: p.reference,
+                        paymentProofUrl: siblings.find((s) => s.paymentProofUrl)?.paymentProofUrl || null,
+                        cashRegisterId: p.cashRegisterId,
+                        cashRegisterStatus: p.cashRegisterStatus,
+                        hasClosedRegister,
+                        isVoided: siblings.every((s) => s.isVoided),
+                        voidedAt: p.voidedAt,
+                        voidReason: p.voidReason,
+                        voidedByName: p.voidedByName,
+                        allocations: siblings
+                            .sort((a, b) => a.receiptNumber - b.receiptNumber)
+                            .map((s) => ({
+                                paymentId: s.id,
+                                saleId: s.saleId,
+                                receiptNumber: s.receiptNumber,
+                                amount: s.amount,
+                                amountUsd: s.amountUsd,
+                                isVoided: s.isVoided,
+                            })),
+                    });
+                } else {
+                    visited.add(p.id);
+                    paymentGroups.push({
+                        groupKey: `pay-${p.id}`,
+                        isBulk: false,
+                        paymentIds: [p.id],
+                        date: p.date,
+                        totalAmount: p.amount,
+                        totalAmountUsd: p.amountUsd,
+                        currency: p.currency,
+                        paymentMethodName: p.paymentMethodName,
+                        reference: p.reference,
+                        paymentProofUrl: p.paymentProofUrl,
+                        cashRegisterId: p.cashRegisterId,
+                        cashRegisterStatus: p.cashRegisterStatus,
+                        hasClosedRegister: p.cashRegisterStatus === CashStatus.CLOSED,
+                        isVoided: p.isVoided,
+                        voidedAt: p.voidedAt,
+                        voidReason: p.voidReason,
+                        voidedByName: p.voidedByName,
+                        allocations: [
+                            {
+                                paymentId: p.id,
+                                saleId: p.saleId,
+                                receiptNumber: p.receiptNumber,
+                                amount: p.amount,
+                                amountUsd: p.amountUsd,
+                                isVoided: p.isVoided,
+                            },
+                        ],
+                    });
+                }
+            }
+
+            return {
+                status: 200,
+                message: 'Expediente del cliente obtenido',
+                data: {
+                    client: {
+                        ...client,
+                        currentDebt: Number(currentDebt.toFixed(2)),
+                    },
+                    summary: {
+                        totalPurchased: Number(totalPurchased.toFixed(2)),
+                        totalPaid: Number(totalPaid.toFixed(2)),
+                        currentDebt: Number(currentDebt.toFixed(2)),
+                        overdueBalance: Number(overdueBalance.toFixed(2)),
+                        counts,
+                    },
+                    sales: mappedSales,
+                    paymentGroups,
+                },
+            };
+        } catch (error: any) {
+            console.error('Error en getClientHistory:', error);
+            return { status: 500, message: error.message || 'Error interno al obtener historial del cliente', data: null };
+        }
+    }
+
+    async voidClientBulkPayment(
+        businessId: number,
+        clientId: number,
+        paymentIds: number[],
+        actor: { memberId: number; roleCode?: string; isSuperAdmin?: boolean },
+        reason?: string
+    ) {
+        try {
+            const cleanReason = (reason || '').trim();
+            if (cleanReason.length < 5) {
+                return {
+                    status: 400,
+                    message: 'Debes indicar el motivo de la anulación (mínimo 5 caracteres).',
+                    data: null,
+                };
+            }
+
+            const isOwnerOrSuper = Boolean(actor.isSuperAdmin) || actor.roleCode === 'OWNER';
+
+            const result = await prisma.$transaction(async (tx) => {
+                const business = await tx.business.findUnique({
+                    where: { id: businessId },
+                    select: { copExchangeRate: true },
+                });
+
+                const payments = await tx.salePayment.findMany({
+                    where: {
+                        id: { in: paymentIds },
+                        sale: { businessId, clientId },
+                    },
+                    include: {
+                        paymentMethod: { select: { name: true, currency: true } },
+                        exchangeRate: { select: { rate: true } },
+                        cashRegister: { select: { id: true, status: true } },
+                        sale: {
+                            include: {
+                                installments: { orderBy: [{ dueDate: 'asc' }, { number: 'asc' }] },
+                            },
+                        },
+                    },
+                });
+
+                if (payments.length === 0) {
+                    throw new BusinessError('No se encontraron los abonos especificados para este cliente.', 404);
+                }
+
+                const activePayments = payments.filter((p) => !p.voidedAt);
+                if (activePayments.length === 0) {
+                    throw new BusinessError('Estos abonos ya fueron anulados anteriormente.', 400);
+                }
+
+                const hasClosedRegister = activePayments.some((p) => p.cashRegister?.status === CashStatus.CLOSED);
+                if (hasClosedRegister && !isOwnerOrSuper) {
+                    throw new BusinessError(
+                        'Al menos uno de los tramos pertenece a una caja ya cerrada. Solo el Dueño puede anular este abono global.',
+                        403
+                    );
+                }
+
+                const cancelledSale = activePayments.find((p) => p.sale.status === SaleStatus.CANCELLED);
+                if (cancelledSale) {
+                    throw new BusinessError(
+                        `La factura #${cancelledSale.sale.receiptNumber} ya está anulada. No se puede revertir este abono en bloque.`,
+                        400
+                    );
+                }
+
+                // Agrupar tramos por factura
+                const bySale = new Map<number, typeof activePayments>();
+                for (const p of activePayments) {
+                    const list = bySale.get(p.saleId) || [];
+                    list.push(p);
+                    bySale.set(p.saleId, list);
+                }
+
+                let totalVoidedUsd = new Decimal(0);
+                const revertedSales: Array<{
+                    saleId: number;
+                    receiptNumber: number;
+                    revertedUsd: number;
+                    newBalance: number;
+                    newStatus: PaymentStatus;
+                }> = [];
+
+                const now = new Date();
+                for (const [saleId, salePayments] of bySale.entries()) {
+                    const sale = salePayments[0].sale;
+                    let saleVoidedUsd = new Decimal(0);
+
+                    for (const p of salePayments) {
+                        const pUsd = convertPaymentToUsd({
+                            amount: p.amount,
+                            currency: p.paymentMethod.currency,
+                            exchangeRate: p.exchangeRate.rate,
+                            copExchangeRate: (business as any)?.copExchangeRate,
+                            storedAmountUsd: p.amountUsd,
+                        });
+                        saleVoidedUsd = saleVoidedUsd.add(pUsd);
+                        totalVoidedUsd = totalVoidedUsd.add(pUsd);
+
+                        await tx.salePayment.updateMany({
+                            where: { id: p.id, voidedAt: null },
+                            data: {
+                                voidedAt: now,
+                                voidedByMemberId: actor.memberId,
+                                voidReason: cleanReason,
+                            },
+                        });
+                    }
+
+                    const activePaymentsCount = await tx.salePayment.count({
+                        where: { saleId, voidedAt: null },
+                    });
+
+                    const { newBalance, newStatus } = computeRevertedBalanceAndStatus({
+                        totalDocumentAmount: new Decimal(sale.totalAmount),
+                        currentRemainingBalance: new Decimal(sale.remainingBalance),
+                        voidedUsd: saleVoidedUsd,
+                        activePaymentsCount,
+                    });
+
+                    await tx.sale.update({
+                        where: { id: saleId },
+                        data: {
+                            remainingBalance: newBalance,
+                            paymentStatus: newStatus,
+                        },
+                    });
+
+                    if (sale.conditions === Conditions.CREDIT && sale.installments.length > 0) {
+                        const instUpdates = computeInstallmentRebuildUpdates(sale.installments, newBalance);
+                        for (const u of instUpdates) {
+                            await tx.saleInstallment.update({
+                                where: { id: u.id },
+                                data: {
+                                    amountPaid: u.amountPaid,
+                                    status: u.status,
+                                    paidAt: u.paidAt,
+                                },
+                            });
+                        }
+                    }
+
+                    revertedSales.push({
+                        saleId,
+                        receiptNumber: sale.receiptNumber,
+                        revertedUsd: Number(saleVoidedUsd.toFixed(2)),
+                        newBalance: Number(newBalance.toFixed(2)),
+                        newStatus,
+                    });
+                }
+
+                const syncedDebt = await computeClientDebt(tx, { businessId, clientId });
+                await tx.client.update({
+                    where: { id: clientId },
+                    data: { currentDebt: syncedDebt },
+                });
+
+                return {
+                    voidedCount: activePayments.length,
+                    totalVoidedUsd: Number(totalVoidedUsd.toFixed(2)),
+                    newClientDebt: Number(syncedDebt.toFixed(2)),
+                    wasClosedRegister: hasClosedRegister,
+                    revertedSales,
+                };
+            });
+
+            return {
+                status: 200,
+                message: result.wasClosedRegister
+                    ? `Abono global anulado ($${result.totalVoidedUsd.toFixed(2)}). ${result.revertedSales.length} factura(s) volvieron a Cobrar y el cierre histórico quedó auditado.`
+                    : `Abono global anulado ($${result.totalVoidedUsd.toFixed(2)}). ${result.revertedSales.length} factura(s) volvieron a Cobrar con cuotas actualizadas.`,
+                data: result,
+            };
+        } catch (error: any) {
+            if (error instanceof BusinessError) {
+                return { status: error.status, message: error.message, data: null };
+            }
+            console.error('Error en voidClientBulkPayment:', error);
+            return { status: 500, message: error.message || 'Error interno al anular abono global', data: null };
+        }
+    }
+
     async removeLateFee(businessId: number, saleId: number, installmentId: number) {
         try {
             return await prisma.$transaction(async (tx) => {
