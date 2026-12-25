@@ -50,25 +50,62 @@ export class SaleService {
             // FASE 0: AUTORIDAD DE TASA (ANTI-SORPRESAS)
             // =================================================================
 
+            // 0. IDEMPOTENCIA OFFLINE: Si esta venta ya fue registrada previamente con el mismo UUID, devolverla sin duplicar
+            if (data.offlineId && typeof data.offlineId === 'string' && data.offlineId.trim().length > 0) {
+                const offlineTag = `[OFF:${data.offlineId.trim()}]`;
+                const existingPayment = await prisma.salePayment.findFirst({
+                    where: {
+                        reference: { contains: offlineTag },
+                        sale: { businessId, deletedAt: null }
+                    },
+                    include: {
+                        sale: {
+                            include: {
+                                items: true,
+                                payments: true,
+                                client: true
+                            }
+                        }
+                    }
+                });
+
+                if (existingPayment?.sale) {
+                    return {
+                        status: 200,
+                        message: 'Venta offline ya sincronizada previamente.',
+                        data: existingPayment.sale
+                    };
+                }
+            }
+
             // 1. VALIDAR CAJA ABIERTA (Lo primero de todo)
             // Usamos 'prisma' (global) porque aún no estamos en transacción.
             const activeRegister = await this.getOpenRegisterOrFail(prisma, memberId, businessId);
 
             // 2. VALIDAR TASA DE CAMBIO
             // Buscamos la tasa activa "REAL" en la base de datos para este negocio
-            const currentRateRecord = await resolveBusinessExchangeRate(businessId, prisma);
+            let currentRateRecord = await resolveBusinessExchangeRate(businessId, prisma);
 
             if (!currentRateRecord) {
                 return { status: 400, message: 'No hay una tasa de cambio configurada en el sistema.', data: null };
             }
 
-            // Validación estricta: El ID que manda el front DEBE ser el ID de la tasa actual
+            // Validación estricta para ventas online; para sincronización offline aceptamos la tasa histórica del momento de la venta
             if (data.exchangeRateId && data.exchangeRateId !== currentRateRecord.id) {
-                return {
-                    status: 409, // Conflict
-                    message: 'La tasa de cambio ha variado durante la operación. Por favor recargue.',
-                    data: { newRate: currentRateRecord.rate }
-                };
+                if (data.isOfflineSync) {
+                    const historicalRate = await prisma.exchangeRate.findFirst({
+                        where: { id: Number(data.exchangeRateId), businessId }
+                    });
+                    if (historicalRate) {
+                        currentRateRecord = historicalRate;
+                    }
+                } else {
+                    return {
+                        status: 409, // Conflict
+                        message: 'La tasa de cambio ha variado durante la operación. Por favor recargue.',
+                        data: { newRate: currentRateRecord.rate }
+                    };
+                }
             }
 
             // =================================================================

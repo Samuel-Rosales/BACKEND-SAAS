@@ -54,4 +54,6 @@ export interface CreateSaleInterface {
     showTaxDetails?: boolean; // Modo sin IVA si está desactivado el desglose
     orderIds?: number[]; // IDs de pedidos de restaurante a marcar como pagados
     quotationId?: number; // ID de cotización a marcar como facturada/convertida
+    offlineId?: string; // UUID único para idempotencia de ventas offline
+    isOfflineSync?: boolean; // Indica que proviene del Sync Worker offline
 }
