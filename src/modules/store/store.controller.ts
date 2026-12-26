@@ -62,12 +62,13 @@ export class StoreController {
 
     async invoiceOrder(req: Request, res: Response) {
         try {
-            const { businessId, memberId } = req.user;
+            const { businessId, membershipId } = req.user;
             const orderId = Number(req.params.orderId);
-            if (!businessId || !memberId || !orderId) {
+            const origin = (req.headers.origin as string) || null;
+            if (!businessId || !membershipId || !orderId) {
                 return res.status(400).json({ message: 'Parámetros inválidos', data: null });
             }
-            const { status, message, data } = await service.invoiceOnlineOrder(businessId, memberId, orderId);
+            const { status, message, data } = await service.invoiceOnlineOrder(businessId, membershipId, orderId, origin);
             return res.status(status).json({ data, message });
         } catch (error) {
             console.error('Error in StoreController.invoiceOrder:', error);

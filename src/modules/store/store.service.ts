@@ -759,20 +759,27 @@ export class StoreService {
         };
     }
 
-    async invoiceOnlineOrder(businessId: number, memberId: number, orderId: number) {
-        const order = await prisma.order.findFirst({
-            where: {
-                id: orderId,
-                businessId,
-                tableId: null,
-                notes: { startsWith: ONLINE_ORDER_PREFIX },
-            },
-            include: {
-                items: true,
-            },
-        });
+    async invoiceOnlineOrder(businessId: number, memberId: number, orderId: number, origin?: string | null) {
+        const [business, order] = await Promise.all([
+            prisma.business.findUnique({ where: { id: businessId } }),
+            prisma.order.findFirst({
+                where: {
+                    id: orderId,
+                    businessId,
+                    tableId: null,
+                    notes: { startsWith: ONLINE_ORDER_PREFIX },
+                },
+                include: {
+                    items: {
+                        include: {
+                            product: { select: { id: true, name: true } },
+                        },
+                    },
+                },
+            }),
+        ]);
 
-        if (!order) {
+        if (!business || !order) {
             return { status: 404, message: 'Pedido online no encontrado.', data: null };
         }
         if (order.status === OrderStatus.CANCELLED) {
@@ -877,6 +884,9 @@ export class StoreService {
         meta.invoiceNumber = createdSale.invoiceNumber || createdSale.id;
         meta.invoicedAt = new Date().toISOString();
         if (!meta.approvedAt) meta.approvedAt = meta.invoicedAt;
+        if (!meta.trackingToken) meta.trackingToken = generateTrackingToken();
+        if (!meta.deliveryToken) meta.deliveryToken = generateTrackingToken();
+        if (!meta.deliveryCode) meta.deliveryCode = generateDeliveryCode();
 
         await prisma.order.update({
             where: { id: order.id },
@@ -887,14 +897,37 @@ export class StoreService {
             },
         });
 
+        const baseOrigin = resolveFrontendBase(origin);
+        const trackingPath = `/tienda/seguimiento/${meta.trackingToken}`;
+        const trackingUrl = `${baseOrigin}${trackingPath}`;
+
+        const itemsLines = order.items
+            .map((it: any) => `• ${Number(it.quantity)}x ${it.product?.name || it.notes || 'Producto'} — $${Number(it.subTotal).toFixed(2)}`)
+            .join('\n');
+
+        const buyerMsg =
+            `Hola ${meta.customerName || 'cliente'}, te escribimos de ${business.name}.\n\n` +
+            `✅ Tu Pedido Online #${order.orderNumber} ha sido *APROBADO y FACTURADO*.\n` +
+            `🧾 *Factura Digital #${meta.invoiceNumber}*\n` +
+            `💳 Pago verificado: ${meta.paymentMethodName}${meta.paymentReference ? ` (Ref: ${meta.paymentReference})` : ''}\n\n` +
+            `Detalle de tu compra:\n${itemsLines}\n\n` +
+            `Total pagado: *$${totalUsd.toFixed(2)}*` +
+            `${meta.totalVes ? ` (${Number(meta.totalVes).toFixed(2)} Bs)` : ''}\n` +
+            (meta.deliveryType === 'DELIVERY' && meta.address
+                ? `Entrega: Delivery — ${meta.address}\n`
+                : `Entrega: Retiro en tienda\n`) +
+            `\nMira tu factura digital y sigue tu pedido en vivo aquí:\n${trackingUrl}`;
+
         return {
             status: 201,
-            message: `Pedido #${order.orderNumber} facturado con éxito (Factura #${meta.invoiceNumber}). Sumado a caja e inventario descontado.`,
+            message: `Pedido #${order.orderNumber} aprobado y facturado (Factura #${meta.invoiceNumber}). Sumado a caja e inventario descontado.`,
             data: {
                 orderId: order.id,
                 saleId: createdSale.id,
                 invoiceNumber: meta.invoiceNumber,
                 totalAmount: totalUsd,
+                trackingPath,
+                buyerWhatsappUrl: buildWhatsappUrl(meta.customerPhone || '', buyerMsg),
             },
         };
     }
