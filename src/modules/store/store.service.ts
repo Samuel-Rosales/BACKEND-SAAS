@@ -44,6 +44,10 @@ export interface OnlineStoreConfig {
     allowDelivery: boolean;
     deliveryNote?: string;
     primaryColor?: string;
+    colorMode?: 'AUTO' | 'CUSTOM';
+    bannerUrl?: string;
+    instagramUrl?: string;
+    scheduleText?: string;
 }
 
 export interface OnlineOrderMeta {
@@ -85,6 +89,10 @@ const DEFAULT_STORE_CONFIG: OnlineStoreConfig = {
     allowDelivery: true,
     deliveryNote: 'Coordinamos el delivery al aprobar tu pedido.',
     primaryColor: '#2563eb',
+    colorMode: 'AUTO',
+    bannerUrl: '',
+    instagramUrl: '',
+    scheduleText: '',
 };
 
 export function slugifyStoreName(name: string): string {
@@ -1090,6 +1098,16 @@ export class StoreService {
             }
         }
 
+        const nextBanner =
+            body.bannerUrl !== undefined ? String(body.bannerUrl || '').trim() : currentStore.bannerUrl;
+        if (nextBanner && nextBanner.length > 1_500_000) {
+            return {
+                status: 400,
+                message: 'La imagen del banner es demasiado grande. Usa una imagen más liviana.',
+                data: null,
+            };
+        }
+
         const nextStore: OnlineStoreConfig = {
             enabled: body.enabled !== undefined ? Boolean(body.enabled) : currentStore.enabled,
             slug: requestedSlug || slugifyStoreName(business.name),
@@ -1099,6 +1117,10 @@ export class StoreService {
             allowDelivery: body.allowDelivery !== undefined ? Boolean(body.allowDelivery) : currentStore.allowDelivery,
             deliveryNote: body.deliveryNote !== undefined ? String(body.deliveryNote).trim() : currentStore.deliveryNote,
             primaryColor: body.primaryColor !== undefined ? String(body.primaryColor).trim() : currentStore.primaryColor,
+            colorMode: body.colorMode === 'CUSTOM' ? 'CUSTOM' : body.colorMode === 'AUTO' ? 'AUTO' : currentStore.colorMode || 'AUTO',
+            bannerUrl: nextBanner || '',
+            instagramUrl: body.instagramUrl !== undefined ? String(body.instagramUrl).trim() : currentStore.instagramUrl || '',
+            scheduleText: body.scheduleText !== undefined ? String(body.scheduleText).trim() : currentStore.scheduleText || '',
         };
 
         await prisma.business.update({
