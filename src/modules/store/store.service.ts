@@ -45,15 +45,23 @@ const DEFAULT_STORE_CONFIG: OnlineStoreConfig = {
     primaryColor: '#2563eb',
 };
 
-export function makeStoreSlug(name: string, id: number): string {
-    const clean = (name || 'tienda')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40) || 'tienda';
-    return `${clean}-${id}`;
+export function slugifyStoreName(name: string): string {
+    return (
+        (name || 'tienda')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 50) || 'tienda'
+    );
+}
+
+export function makeStoreSlug(name: string, _id?: number, customSlug?: string | null): string {
+    if (customSlug && slugifyStoreName(customSlug)) {
+        return slugifyStoreName(customSlug);
+    }
+    return slugifyStoreName(name);
 }
 
 export function parseBusinessIdFromSlug(slug: string): number | null {
@@ -66,6 +74,32 @@ export function parseBusinessIdFromSlug(slug: string): number | null {
     if (/^\d+$/.test(s)) {
         const id = Number(s);
         return id > 0 ? id : null;
+    }
+    return null;
+}
+
+async function resolveBusinessBySlug(slug: string) {
+    const normalized = slugifyStoreName(slug);
+    const businesses = await prisma.business.findMany({
+        include: { subscription: true },
+        orderBy: { id: 'asc' },
+    });
+
+    // 1. Coincidencia por slug personalizado guardado en ticketConfig.onlineStore.slug
+    const byCustom = businesses.find((b: any) => {
+        const custom = b.ticketConfig?.onlineStore?.slug;
+        return custom && slugifyStoreName(custom) === normalized;
+    });
+    if (byCustom) return byCustom;
+
+    // 2. Coincidencia exacta por nombre limpio del negocio (ej: /tienda/prueba)
+    const byName = businesses.find((b) => slugifyStoreName(b.name) === normalized);
+    if (byName) return byName;
+
+    // 3. Fallback legacy por formato nombre-id (ej: /tienda/prueba-46)
+    const legacyId = parseBusinessIdFromSlug(slug);
+    if (legacyId) {
+        return businesses.find((b) => b.id === legacyId) || null;
     }
     return null;
 }
@@ -115,19 +149,11 @@ export function parseOnlineOrderNotes(notes?: string | null): OnlineOrderMeta | 
 
 export class StoreService {
     async getPublicStorefront(slug: string) {
-        const businessId = parseBusinessIdFromSlug(slug);
-        if (!businessId) {
-            return { status: 404, message: 'Tienda no encontrada.', data: null };
-        }
-
-        const business = await prisma.business.findUnique({
-            where: { id: businessId },
-            include: { subscription: true },
-        });
-
+        const business = await resolveBusinessBySlug(slug);
         if (!business) {
             return { status: 404, message: 'Tienda no encontrada.', data: null };
         }
+        const businessId = business.id;
 
         if (!isEnterpriseActive(business)) {
             return {
@@ -221,18 +247,11 @@ export class StoreService {
     }
 
     async createPublicOrder(slug: string, body: any) {
-        const businessId = parseBusinessIdFromSlug(slug);
-        if (!businessId) {
-            return { status: 404, message: 'Tienda no encontrada.', data: null };
-        }
-
-        const business = await prisma.business.findUnique({
-            where: { id: businessId },
-            include: { subscription: true },
-        });
+        const business = await resolveBusinessBySlug(slug);
         if (!business) {
             return { status: 404, message: 'Tienda no encontrada.', data: null };
         }
+        const businessId = business.id;
         if (!isEnterpriseActive(business)) {
             return { status: 403, message: 'Tienda disponible solo para plan ENTERPRISE activo.', data: null };
         }
