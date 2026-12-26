@@ -6,6 +6,7 @@ import { SaleService } from '@/modules/sales/sale/sale.service';
 
 export const ONLINE_ORDER_PREFIX = '__ONLINE_ORDER__:';
 const saleService = new SaleService();
+const invoicingLocks = new Set<number>();
 
 function resolveFrontendBase(origin?: string | null): string {
     const clean = String(origin || '').trim().replace(/\/+$/, '');
@@ -760,6 +761,15 @@ export class StoreService {
     }
 
     async invoiceOnlineOrder(businessId: number, memberId: number, orderId: number, origin?: string | null) {
+        if (invoicingLocks.has(orderId)) {
+            return {
+                status: 409,
+                message: 'Este pedido ya se está facturando en este momento. Espera unos segundos.',
+                data: null,
+            };
+        }
+        invoicingLocks.add(orderId);
+        try {
         const [business, order] = await Promise.all([
             prisma.business.findUnique({ where: { id: businessId } }),
             prisma.order.findFirst({
@@ -828,36 +838,73 @@ export class StoreService {
             return { status: 400, message: 'No hay depósitos activos para descontar inventario.', data: null };
         }
 
-        // Escoger el depósito donde haya stock del primer producto si es posible, sino el primero activo
-        const primaryProductId = order.items[0]?.productId;
-        let selectedDepotId = depots[0].id;
-        if (primaryProductId) {
-            const lot = await prisma.stockLot.findFirst({
-                where: { productId: primaryProductId, depotId: { in: depots.map((d) => d.id) }, quantity: { gt: 0 } },
-                orderBy: { quantity: 'desc' },
-            });
-            if (lot) selectedDepotId = lot.depotId;
+        // Resolver depósito POR CADA PRODUCTO (evita fallar si ítems están en depósitos distintos)
+        const depotIds = depots.map((d) => d.id);
+        const productIds = Array.from(new Set(order.items.map((it) => it.productId)));
+        const stockLots = await prisma.stockLot.findMany({
+            where: {
+                productId: { in: productIds },
+                depotId: { in: depotIds },
+                quantity: { gt: 0 },
+            },
+            select: { productId: true, depotId: true, quantity: true },
+        });
+
+        const stockByProductDepot = new Map<string, number>();
+        for (const lot of stockLots) {
+            const key = `${lot.productId}:${lot.depotId}`;
+            stockByProductDepot.set(key, (stockByProductDepot.get(key) || 0) + Number(lot.quantity || 0));
         }
+
+        const resolveDepotForItem = (productId: number, neededQty: number): number => {
+            // 1. Buscar un depósito con stock suficiente para la cantidad pedida
+            for (const dId of depotIds) {
+                if ((stockByProductDepot.get(`${productId}:${dId}`) || 0) >= neededQty) {
+                    return dId;
+                }
+            }
+            // 2. Fallback: depósito con mayor stock disponible para este producto
+            let bestDepot = depotIds[0];
+            let bestQty = -1;
+            for (const dId of depotIds) {
+                const q = stockByProductDepot.get(`${productId}:${dId}`) || 0;
+                if (q > bestQty) {
+                    bestQty = q;
+                    bestDepot = dId;
+                }
+            }
+            return bestDepot;
+        };
+
+        const resolvedItems = order.items.map((it) => {
+            const qty = Number(it.quantity);
+            const itemDepotId = resolveDepotForItem(it.productId, qty);
+            return {
+                productId: it.productId,
+                quantity: qty,
+                price: Number(it.salePrice),
+                depotId: itemDepotId,
+            };
+        });
+        const defaultDepotId = resolvedItems[0]?.depotId || depots[0].id;
 
         const currentRate = Number(rateRecord.rate || 0);
         const totalUsd = Number(order.totalAmount || 0);
-        const paymentAmount =
-            paymentMethod.currency === 'VES'
-                ? Number((totalUsd * currentRate).toFixed(2))
-                : Number(totalUsd.toFixed(2));
+        let paymentAmount = Number(totalUsd.toFixed(2));
+        if (paymentMethod.currency === 'VES') {
+            paymentAmount = Number((totalUsd * currentRate).toFixed(2));
+        } else if (paymentMethod.currency === 'COP') {
+            const copRate = Number((business as any).copExchangeRate || 4000);
+            paymentAmount = Number((totalUsd * (copRate > 0 ? copRate : 4000)).toFixed(2));
+        }
 
         const saleResult = await saleService.create(businessId, memberId, {
             clientId: order.clientId,
             exchangeRateId: rateRecord.id,
             type: SaleType.RETAIL,
-            depotId: selectedDepotId,
+            depotId: defaultDepotId,
             condition: Conditions.CASH,
-            items: order.items.map((it) => ({
-                productId: it.productId,
-                quantity: Number(it.quantity),
-                price: Number(it.salePrice),
-                depotId: selectedDepotId,
-            })),
+            items: resolvedItems,
             payments: [
                 {
                     paymentMethodId: paymentMethod.id,
@@ -918,18 +965,26 @@ export class StoreService {
                 : `Entrega: Retiro en tienda\n`) +
             `\nMira tu factura digital y sigue tu pedido en vivo aquí:\n${trackingUrl}`;
 
+        const rateChanged =
+            Number(meta.exchangeRate || 0) > 0 &&
+            Math.abs(Number(meta.exchangeRate) - currentRate) > 0.01;
+
         return {
             status: 201,
-            message: `Pedido #${order.orderNumber} aprobado y facturado (Factura #${meta.invoiceNumber}). Sumado a caja e inventario descontado.`,
+            message: `Pedido #${order.orderNumber} aprobado y facturado (Factura #${meta.invoiceNumber}). Sumado a caja e inventario descontado.${rateChanged ? ' Nota: la tasa actual difiere de la tasa del pedido.' : ''}`,
             data: {
                 orderId: order.id,
                 saleId: createdSale.id,
                 invoiceNumber: meta.invoiceNumber,
                 totalAmount: totalUsd,
+                rateChanged,
                 trackingPath,
                 buyerWhatsappUrl: buildWhatsappUrl(meta.customerPhone || '', buyerMsg),
             },
         };
+        } finally {
+            invoicingLocks.delete(orderId);
+        }
     }
 
     async getStoreConfig(businessId: number) {
