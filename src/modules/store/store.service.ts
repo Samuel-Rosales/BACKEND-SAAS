@@ -1,8 +1,21 @@
+import crypto from 'crypto';
 import { prisma } from '@/configs';
 import { OrderStatus } from '@prisma/client';
 import { resolveBusinessExchangeRate } from '@/utils/resolve-exchange-rate';
 
 export const ONLINE_ORDER_PREFIX = '__ONLINE_ORDER__:';
+
+function resolveFrontendBase(origin?: string | null): string {
+    const clean = String(origin || '').trim().replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(clean)) return clean;
+    const envUrl = String(process.env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(envUrl)) return envUrl;
+    return 'https://guardian.com.ve';
+}
+
+function generateTrackingToken(): string {
+    return crypto.randomBytes(12).toString('hex');
+}
 
 export interface OnlineStoreConfig {
     enabled: boolean;
@@ -17,6 +30,7 @@ export interface OnlineStoreConfig {
 
 export interface OnlineOrderMeta {
     source: 'ONLINE_STORE';
+    trackingToken?: string;
     customerName: string;
     customerCi: string;
     customerPhone: string;
@@ -34,6 +48,7 @@ export interface OnlineOrderMeta {
     totalVes: number;
     createdAt: string;
     approvedAt?: string | null;
+    readyAt?: string | null;
 }
 
 const DEFAULT_STORE_CONFIG: OnlineStoreConfig = {
@@ -267,7 +282,7 @@ export class StoreService {
         };
     }
 
-    async createPublicOrder(slug: string, body: any) {
+    async createPublicOrder(slug: string, body: any, origin?: string | null) {
         const business = await resolveBusinessBySlug(slug);
         if (!business) {
             return { status: 404, message: 'Tienda no encontrada.', data: null };
@@ -416,8 +431,13 @@ export class StoreService {
         });
         const nextOrderNumber = (lastOrder?.orderNumber || 0) + 1;
 
+        const trackingToken = generateTrackingToken();
+        const trackingPath = `/tienda/seguimiento/${trackingToken}`;
+        const trackingUrl = `${resolveFrontendBase(origin || body.origin)}${trackingPath}`;
+
         const meta: OnlineOrderMeta = {
             source: 'ONLINE_STORE',
+            trackingToken,
             customerName,
             customerCi,
             customerPhone,
@@ -435,6 +455,7 @@ export class StoreService {
             totalVes,
             createdAt: new Date().toISOString(),
             approvedAt: null,
+            readyAt: null,
         };
 
         const order = await prisma.order.create({
@@ -468,6 +489,7 @@ export class StoreService {
             `Entrega: ${deliverySummary}\n` +
             `Pago: ${paymentMethod.name}${paymentReference ? ` (Ref: ${paymentReference})` : ''}\n` +
             `Total: $${totalNum.toFixed(2)}${totalVes > 0 ? ` (${totalVes.toFixed(2)} Bs)` : ''}\n` +
+            `Seguimiento: ${trackingUrl}\n` +
             `Comprobante adjunto en Guardián.`;
 
         const storeWhatsappUrl = buildWhatsappUrl(
@@ -484,7 +506,100 @@ export class StoreService {
                 totalAmount: totalNum,
                 totalVes,
                 deliveryType,
+                trackingToken,
+                trackingPath,
                 storeWhatsappUrl,
+            },
+        };
+    }
+
+    async getPublicOrderTracking(token: string) {
+        const cleanToken = String(token || '').trim();
+        if (!/^[a-f0-9]{16,48}$/i.test(cleanToken)) {
+            return { status: 400, message: 'Enlace de seguimiento inválido.', data: null };
+        }
+
+        const order = await prisma.order.findFirst({
+            where: {
+                tableId: null,
+                notes: {
+                    contains: `"trackingToken":"${cleanToken}"`,
+                },
+            },
+            include: {
+                business: {
+                    select: {
+                        id: true,
+                        name: true,
+                        logoUrl: true,
+                        address: true,
+                        closingNotificationPhone: true,
+                        ticketConfig: true,
+                    },
+                },
+                items: {
+                    include: {
+                        product: { select: { id: true, name: true, imageUrl: true } },
+                    },
+                },
+            },
+        });
+
+        if (!order) {
+            return { status: 404, message: 'No encontramos un pedido con ese enlace de seguimiento.', data: null };
+        }
+
+        const meta = parseOnlineOrderNotes(order.notes);
+        if (!meta || meta.trackingToken !== cleanToken) {
+            return { status: 404, message: 'No encontramos un pedido con ese enlace de seguimiento.', data: null };
+        }
+
+        const storeConfig = extractStoreConfig(order.business.ticketConfig, order.business.closingNotificationPhone);
+        const storeSlug = makeStoreSlug(order.business.name, order.business.id, storeConfig.slug);
+        const waMsg = `Hola ${order.business.name}, quiero consultar sobre mi Pedido Online #${order.orderNumber}.`;
+
+        return {
+            status: 200,
+            message: 'Seguimiento obtenido',
+            data: {
+                orderNumber: order.orderNumber,
+                status: order.status,
+                isPaid: order.isPaid,
+                subTotal: Number(order.subTotal),
+                taxAmount: Number(order.taxAmount),
+                totalAmount: Number(order.totalAmount),
+                exchangeRate: Number(meta.exchangeRate || 0),
+                totalVes: Number(meta.totalVes || 0),
+                createdAt: order.createdAt,
+                approvedAt: meta.approvedAt || null,
+                readyAt: meta.readyAt || null,
+                completedAt: order.completedAt,
+                customerName: meta.customerName,
+                deliveryType: meta.deliveryType,
+                address: meta.deliveryType === 'DELIVERY' ? meta.address || null : null,
+                referencePoint: meta.deliveryType === 'DELIVERY' ? meta.referencePoint || null : null,
+                googleMapsUrl: meta.deliveryType === 'DELIVERY' ? meta.googleMapsUrl || null : null,
+                paymentMethodName: meta.paymentMethodName,
+                paymentReference: meta.paymentReference || null,
+                hasProof: Boolean(meta.proofImage),
+                items: order.items.map((it) => ({
+                    id: it.id,
+                    name: it.product?.name || it.notes || `Producto #${it.productId}`,
+                    imageUrl: it.product?.imageUrl || null,
+                    quantity: Number(it.quantity),
+                    salePrice: Number(it.salePrice),
+                    subTotal: Number(it.subTotal),
+                })),
+                business: {
+                    name: order.business.name,
+                    logoUrl: order.business.logoUrl,
+                    address: order.business.address,
+                    slug: storeSlug,
+                },
+                storeWhatsappUrl: buildWhatsappUrl(
+                    storeConfig.whatsappPhone || order.business.closingNotificationPhone || '',
+                    waMsg
+                ),
             },
         };
     }
@@ -624,12 +739,14 @@ export class StoreService {
         };
     }
 
-    async listOnlineOrders(businessId: number) {
+    async listOnlineOrders(businessId: number, origin?: string | null) {
         const business = await prisma.business.findUnique({
             where: { id: businessId },
             include: { subscription: true },
         });
         if (!business) return { status: 404, message: 'Negocio no encontrado.', data: null };
+
+        const baseOrigin = resolveFrontendBase(origin);
 
         const orders = await prisma.order.findMany({
             where: {
@@ -665,10 +782,13 @@ export class StoreService {
                     ? 'CANCELADO'
                     : 'PENDIENTE de verificación';
 
+            const trackingPath = meta?.trackingToken ? `/tienda/seguimiento/${meta.trackingToken}` : null;
+            const trackingLine = trackingPath ? `\n\nSigue el estado de tu pedido aquí:\n${baseOrigin}${trackingPath}` : '';
+
             const waMsg =
                 `Hola ${meta?.customerName || o.client?.name || ''}, te escribimos de ${business.name}. ` +
                 `Tu Pedido Online #${o.orderNumber} por $${Number(o.totalAmount).toFixed(2)} ` +
-                `ha sido actualizado a: ${statusText}. Gracias por tu compra.`;
+                `ha sido actualizado a: ${statusText}. Gracias por tu compra.${trackingLine}`;
 
             return {
                 id: o.id,
@@ -681,6 +801,7 @@ export class StoreService {
                 createdAt: o.createdAt,
                 completedAt: o.completedAt,
                 clientId: o.clientId,
+                trackingPath,
                 meta,
                 items: o.items.map((it) => ({
                     id: it.id,
@@ -703,7 +824,7 @@ export class StoreService {
         };
     }
 
-    async updateOrderStatus(businessId: number, orderId: number, status: OrderStatus) {
+    async updateOrderStatus(businessId: number, orderId: number, status: OrderStatus, origin?: string | null) {
         const validStatuses: OrderStatus[] = [
             OrderStatus.PENDING,
             OrderStatus.PREPARING,
@@ -726,9 +847,25 @@ export class StoreService {
 
         const meta = parseOnlineOrderNotes(order.notes);
         let nextNotes = order.notes;
-        if (meta && status === OrderStatus.PREPARING && !meta.approvedAt) {
-            meta.approvedAt = new Date().toISOString();
-            nextNotes = `${ONLINE_ORDER_PREFIX}${JSON.stringify(meta)}`;
+        let trackingPath: string | null = null;
+        if (meta) {
+            let metaChanged = false;
+            if (!meta.trackingToken) {
+                meta.trackingToken = generateTrackingToken();
+                metaChanged = true;
+            }
+            if (status === OrderStatus.PREPARING && !meta.approvedAt) {
+                meta.approvedAt = new Date().toISOString();
+                metaChanged = true;
+            }
+            if (status === OrderStatus.READY && !meta.readyAt) {
+                meta.readyAt = new Date().toISOString();
+                metaChanged = true;
+            }
+            if (metaChanged) {
+                nextNotes = `${ONLINE_ORDER_PREFIX}${JSON.stringify(meta)}`;
+            }
+            trackingPath = `/tienda/seguimiento/${meta.trackingToken}`;
         }
 
         const updated = await prisma.order.update({
@@ -755,13 +892,17 @@ export class StoreService {
                 ? 'no pudo ser aprobado / fue cancelado. Contáctanos para más información'
                 : 'está en revisión';
 
+        const baseOrigin = resolveFrontendBase(origin);
+        const trackingLine = trackingPath ? `\n\nSigue el estado de tu pedido en vivo:\n${baseOrigin}${trackingPath}` : '';
+
         const buyerMsg =
             `Hola ${meta?.customerName || 'cliente'}, te escribimos de ${business.name}.\n\n` +
             `Tu Pedido Online #${order.orderNumber} por $${Number(order.totalAmount).toFixed(2)}` +
             `${meta?.totalVes ? ` (${Number(meta.totalVes).toFixed(2)} Bs)` : ''} ${waLabel}.` +
             (meta?.deliveryType === 'DELIVERY' && meta?.address
                 ? `\n\nEntrega: Delivery\nDirección: ${meta.address}\nReferencia: ${meta.referencePoint || '---'}`
-                : '\n\nEntrega: Retiro en tienda');
+                : '\n\nEntrega: Retiro en tienda') +
+            trackingLine;
 
         return {
             status: 200,
@@ -771,6 +912,7 @@ export class StoreService {
                 orderNumber: updated.orderNumber,
                 status: updated.status,
                 isPaid: updated.isPaid,
+                trackingPath,
                 buyerWhatsappUrl: buildWhatsappUrl(buyerPhone, buyerMsg),
             },
         };

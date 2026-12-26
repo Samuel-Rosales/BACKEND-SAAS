@@ -5,7 +5,8 @@ import { authMiddleware } from '@/middlewares/auth.middleware';
 const router = Router();
 const controller = new StoreController();
 
-// Rutas PÚBLICAS (sin autenticación, para compradores en /tienda/[slug])
+// Rutas PÚBLICAS (sin autenticación, para compradores en /tienda/[slug] y /tienda/seguimiento/[token])
+router.get('/public/track/:token', controller.trackPublicOrder.bind(controller));
 router.get('/public/:slug', controller.getPublicStorefront.bind(controller));
 router.post('/public/:slug/order', controller.createPublicOrder.bind(controller));
 

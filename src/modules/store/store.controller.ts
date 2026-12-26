@@ -18,11 +18,23 @@ export class StoreController {
     async createPublicOrder(req: Request, res: Response) {
         try {
             const { slug } = req.params;
-            const { status, message, data } = await service.createPublicOrder(slug, req.body);
+            const origin = (req.headers.origin as string) || req.body?.origin || null;
+            const { status, message, data } = await service.createPublicOrder(slug, req.body, origin);
             return res.status(status).json({ data, message });
         } catch (error) {
             console.error('Error in StoreController.createPublicOrder:', error);
             return res.status(500).json({ message: 'Error interno al registrar el pedido online', data: null });
+        }
+    }
+
+    async trackPublicOrder(req: Request, res: Response) {
+        try {
+            const { token } = req.params;
+            const { status, message, data } = await service.getPublicOrderTracking(token);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.trackPublicOrder:', error);
+            return res.status(500).json({ message: 'Error interno al consultar seguimiento del pedido', data: null });
         }
     }
 
@@ -66,7 +78,8 @@ export class StoreController {
         try {
             const { businessId } = req.user;
             if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
-            const { status, message, data } = await service.listOnlineOrders(businessId);
+            const origin = (req.headers.origin as string) || null;
+            const { status, message, data } = await service.listOnlineOrders(businessId, origin);
             return res.status(status).json({ data, message });
         } catch (error) {
             console.error('Error in StoreController.listOrders:', error);
@@ -81,7 +94,8 @@ export class StoreController {
             if (!businessId || !orderId) {
                 return res.status(400).json({ message: 'Parámetros inválidos', data: null });
             }
-            const { status, message, data } = await service.updateOrderStatus(businessId, orderId, req.body.status);
+            const origin = (req.headers.origin as string) || null;
+            const { status, message, data } = await service.updateOrderStatus(businessId, orderId, req.body.status, origin);
             return res.status(status).json({ data, message });
         } catch (error) {
             console.error('Error in StoreController.updateOrderStatus:', error);
