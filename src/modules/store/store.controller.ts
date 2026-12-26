@@ -50,6 +50,18 @@ export class StoreController {
         }
     }
 
+    async getPendingCount(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
+            const { status, message, data } = await service.getPendingOrdersCount(businessId);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.getPendingCount:', error);
+            return res.status(500).json({ message: 'Error interno al contar pedidos pendientes', data: null });
+        }
+    }
+
     async listOrders(req: Request, res: Response) {
         try {
             const { businessId } = req.user;

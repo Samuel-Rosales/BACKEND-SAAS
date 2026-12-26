@@ -581,6 +581,49 @@ export class StoreService {
         };
     }
 
+    async getPendingOrdersCount(businessId: number) {
+        const [totalPending, pendingVerification, approvedInProgress] = await Promise.all([
+            prisma.order.count({
+                where: {
+                    businessId,
+                    tableId: null,
+                    notes: { startsWith: ONLINE_ORDER_PREFIX },
+                    status: {
+                        in: [OrderStatus.PENDING, OrderStatus.PREPARING, OrderStatus.READY],
+                    },
+                },
+            }),
+            prisma.order.count({
+                where: {
+                    businessId,
+                    tableId: null,
+                    notes: { startsWith: ONLINE_ORDER_PREFIX },
+                    status: OrderStatus.PENDING,
+                },
+            }),
+            prisma.order.count({
+                where: {
+                    businessId,
+                    tableId: null,
+                    notes: { startsWith: ONLINE_ORDER_PREFIX },
+                    status: {
+                        in: [OrderStatus.PREPARING, OrderStatus.READY],
+                    },
+                },
+            }),
+        ]);
+
+        return {
+            status: 200,
+            message: 'Conteo de pedidos online pendientes',
+            data: {
+                count: totalPending,
+                pendingVerification,
+                approvedInProgress,
+            },
+        };
+    }
+
     async listOnlineOrders(businessId: number) {
         const business = await prisma.business.findUnique({
             where: { id: businessId },
