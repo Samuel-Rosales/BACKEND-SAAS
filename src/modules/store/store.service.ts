@@ -1,9 +1,11 @@
 import crypto from 'crypto';
 import { prisma } from '@/configs';
-import { OrderStatus } from '@prisma/client';
+import { Conditions, OrderStatus, SaleType } from '@prisma/client';
 import { resolveBusinessExchangeRate } from '@/utils/resolve-exchange-rate';
+import { SaleService } from '@/modules/sales/sale/sale.service';
 
 export const ONLINE_ORDER_PREFIX = '__ONLINE_ORDER__:';
+const saleService = new SaleService();
 
 function resolveFrontendBase(origin?: string | null): string {
     const clean = String(origin || '').trim().replace(/\/+$/, '');
@@ -15,6 +17,20 @@ function resolveFrontendBase(origin?: string | null): string {
 
 function generateTrackingToken(): string {
     return crypto.randomBytes(12).toString('hex');
+}
+
+function generateDeliveryCode(): string {
+    return String(crypto.randomInt(1000, 10000));
+}
+
+function sortPaymentMethodsPagoMovilFirst<T extends { name: string }>(methods: T[]): T[] {
+    const isPagoMovil = (name: string) => /pago\s*m[oó]vil/i.test(name || '');
+    return [...methods].sort((a, b) => {
+        const am = isPagoMovil(a.name) ? 0 : 1;
+        const bm = isPagoMovil(b.name) ? 0 : 1;
+        if (am !== bm) return am - bm;
+        return (a.name || '').localeCompare(b.name || '', 'es');
+    });
 }
 
 export interface OnlineStoreConfig {
@@ -31,6 +47,14 @@ export interface OnlineStoreConfig {
 export interface OnlineOrderMeta {
     source: 'ONLINE_STORE';
     trackingToken?: string;
+    deliveryToken?: string;
+    deliveryCode?: string;
+    deliveredByCode?: boolean;
+    deliveredAt?: string | null;
+    invoiced?: boolean;
+    saleId?: number | null;
+    invoiceNumber?: string | number | null;
+    invoicedAt?: string | null;
     customerName: string;
     customerCi: string;
     customerPhone: string;
@@ -276,7 +300,7 @@ export class StoreService {
                 exchangeRate: rate,
                 storeConfig,
                 categories,
-                paymentMethods,
+                paymentMethods: sortPaymentMethodsPagoMovilFirst(paymentMethods),
                 products: mappedProducts,
             },
         };
@@ -432,12 +456,22 @@ export class StoreService {
         const nextOrderNumber = (lastOrder?.orderNumber || 0) + 1;
 
         const trackingToken = generateTrackingToken();
+        const deliveryToken = generateTrackingToken();
+        const deliveryCode = generateDeliveryCode();
         const trackingPath = `/tienda/seguimiento/${trackingToken}`;
         const trackingUrl = `${resolveFrontendBase(origin || body.origin)}${trackingPath}`;
 
         const meta: OnlineOrderMeta = {
             source: 'ONLINE_STORE',
             trackingToken,
+            deliveryToken,
+            deliveryCode,
+            deliveredByCode: false,
+            deliveredAt: null,
+            invoiced: false,
+            saleId: null,
+            invoiceNumber: null,
+            invoicedAt: null,
             customerName,
             customerCi,
             customerPhone,
@@ -574,6 +608,10 @@ export class StoreService {
                 approvedAt: meta.approvedAt || null,
                 readyAt: meta.readyAt || null,
                 completedAt: order.completedAt,
+                deliveryCode: meta.deliveryCode || null,
+                deliveredByCode: Boolean(meta.deliveredByCode),
+                invoiced: Boolean(meta.invoiced),
+                invoiceNumber: meta.invoiceNumber || null,
                 customerName: meta.customerName,
                 deliveryType: meta.deliveryType,
                 address: meta.deliveryType === 'DELIVERY' ? meta.address || null : null,
@@ -600,6 +638,263 @@ export class StoreService {
                     storeConfig.whatsappPhone || order.business.closingNotificationPhone || '',
                     waMsg
                 ),
+            },
+        };
+    }
+
+    async getPublicDeliveryInfo(token: string) {
+        const cleanToken = String(token || '').trim();
+        if (!/^[a-f0-9]{16,48}$/i.test(cleanToken)) {
+            return { status: 400, message: 'Enlace de delivery inválido.', data: null };
+        }
+
+        const order = await prisma.order.findFirst({
+            where: {
+                tableId: null,
+                notes: { contains: `"deliveryToken":"${cleanToken}"` },
+            },
+            include: {
+                business: { select: { id: true, name: true, logoUrl: true, address: true, closingNotificationPhone: true } },
+                items: { include: { product: { select: { id: true, name: true } } } },
+            },
+        });
+
+        if (!order) {
+            return { status: 404, message: 'No se encontró el pedido asignado a este enlace.', data: null };
+        }
+
+        const meta = parseOnlineOrderNotes(order.notes);
+        if (!meta || meta.deliveryToken !== cleanToken) {
+            return { status: 404, message: 'No se encontró el pedido asignado a este enlace.', data: null };
+        }
+
+        // SEGURIDAD: NUNCA devolver deliveryCode ni proofImage al repartidor
+        return {
+            status: 200,
+            message: 'Datos de delivery obtenidos',
+            data: {
+                orderNumber: order.orderNumber,
+                status: order.status,
+                deliveryType: meta.deliveryType,
+                customerName: meta.customerName,
+                customerPhone: meta.customerPhone,
+                customerWhatsappUrl: buildWhatsappUrl(
+                    meta.customerPhone,
+                    `Hola ${meta.customerName}, soy tu delivery de ${order.business.name} con tu Pedido #${order.orderNumber}. Estoy en camino.`
+                ),
+                address: meta.address || null,
+                referencePoint: meta.referencePoint || null,
+                googleMapsUrl: meta.googleMapsUrl || null,
+                deliveredAt: meta.deliveredAt || order.completedAt || null,
+                items: order.items.map((it) => ({
+                    id: it.id,
+                    name: it.product?.name || it.notes || `Producto #${it.productId}`,
+                    quantity: Number(it.quantity),
+                })),
+                business: {
+                    name: order.business.name,
+                    logoUrl: order.business.logoUrl,
+                    address: order.business.address,
+                },
+            },
+        };
+    }
+
+    async confirmPublicDelivery(token: string, rawCode: string) {
+        const cleanToken = String(token || '').trim();
+        const code = String(rawCode || '').replace(/\D/g, '').trim();
+
+        if (!/^[a-f0-9]{16,48}$/i.test(cleanToken)) {
+            return { status: 400, message: 'Enlace de delivery inválido.', data: null };
+        }
+        if (code.length !== 4) {
+            return { status: 400, message: 'Ingresa el código de 4 dígitos que te dio el cliente.', data: null };
+        }
+
+        const order = await prisma.order.findFirst({
+            where: {
+                tableId: null,
+                notes: { contains: `"deliveryToken":"${cleanToken}"` },
+            },
+        });
+        if (!order) {
+            return { status: 404, message: 'Pedido no encontrado.', data: null };
+        }
+
+        const meta = parseOnlineOrderNotes(order.notes);
+        if (!meta || meta.deliveryToken !== cleanToken) {
+            return { status: 404, message: 'Pedido no encontrado.', data: null };
+        }
+        if (order.status === OrderStatus.CANCELLED) {
+            return { status: 409, message: 'Este pedido fue cancelado y no puede entregarse.', data: null };
+        }
+        if (order.status === OrderStatus.DELIVERED) {
+            return { status: 409, message: 'Este pedido ya fue marcado como entregado.', data: null };
+        }
+        if (!meta.deliveryCode || meta.deliveryCode !== code) {
+            return { status: 400, message: 'Código incorrecto. Pídele al cliente el código de 4 dígitos de su seguimiento.', data: null };
+        }
+
+        const nowIso = new Date().toISOString();
+        meta.deliveredByCode = true;
+        meta.deliveredAt = nowIso;
+
+        await prisma.order.update({
+            where: { id: order.id },
+            data: {
+                status: OrderStatus.DELIVERED,
+                completedAt: new Date(nowIso),
+                notes: `${ONLINE_ORDER_PREFIX}${JSON.stringify(meta)}`,
+            },
+        });
+
+        return {
+            status: 200,
+            message: `Entrega del Pedido #${order.orderNumber} confirmada con éxito.`,
+            data: {
+                orderNumber: order.orderNumber,
+                status: OrderStatus.DELIVERED,
+                deliveredAt: nowIso,
+            },
+        };
+    }
+
+    async invoiceOnlineOrder(businessId: number, memberId: number, orderId: number) {
+        const order = await prisma.order.findFirst({
+            where: {
+                id: orderId,
+                businessId,
+                tableId: null,
+                notes: { startsWith: ONLINE_ORDER_PREFIX },
+            },
+            include: {
+                items: true,
+            },
+        });
+
+        if (!order) {
+            return { status: 404, message: 'Pedido online no encontrado.', data: null };
+        }
+        if (order.status === OrderStatus.CANCELLED) {
+            return { status: 400, message: 'No puedes facturar un pedido cancelado.', data: null };
+        }
+
+        const meta = parseOnlineOrderNotes(order.notes);
+        if (!meta) {
+            return { status: 400, message: 'Metadatos del pedido inválidos.', data: null };
+        }
+        if (meta.invoiced && meta.saleId) {
+            return {
+                status: 409,
+                message: `Este pedido ya fue facturado (Factura #${meta.invoiceNumber || meta.saleId}).`,
+                data: { saleId: meta.saleId, invoiceNumber: meta.invoiceNumber },
+            };
+        }
+        if (!order.clientId) {
+            return { status: 400, message: 'El pedido no tiene cliente asociado.', data: null };
+        }
+
+        const [rateRecord, paymentMethod, depots, openRegister] = await Promise.all([
+            resolveBusinessExchangeRate(businessId, prisma),
+            prisma.paymentMethod.findFirst({ where: { id: meta.paymentMethodId, businessId, isActive: true } }),
+            prisma.depot.findMany({ where: { businessId, isActive: true }, orderBy: { id: 'asc' } }),
+            prisma.cashRegister.findFirst({
+                where: { businessId, memberId, status: 'OPEN' },
+                orderBy: { id: 'desc' },
+            }),
+        ]);
+
+        if (!openRegister) {
+            return {
+                status: 400,
+                message: 'Debes abrir tu caja primero para poder facturar y sumar el pago a caja.',
+                data: null,
+            };
+        }
+        if (!rateRecord) {
+            return { status: 400, message: 'No hay tasa de cambio configurada en el sistema.', data: null };
+        }
+        if (!paymentMethod) {
+            return { status: 400, message: 'El método de pago del pedido ya no está activo.', data: null };
+        }
+        if (depots.length === 0) {
+            return { status: 400, message: 'No hay depósitos activos para descontar inventario.', data: null };
+        }
+
+        // Escoger el depósito donde haya stock del primer producto si es posible, sino el primero activo
+        const primaryProductId = order.items[0]?.productId;
+        let selectedDepotId = depots[0].id;
+        if (primaryProductId) {
+            const lot = await prisma.stockLot.findFirst({
+                where: { productId: primaryProductId, depotId: { in: depots.map((d) => d.id) }, quantity: { gt: 0 } },
+                orderBy: { quantity: 'desc' },
+            });
+            if (lot) selectedDepotId = lot.depotId;
+        }
+
+        const currentRate = Number(rateRecord.rate || 0);
+        const totalUsd = Number(order.totalAmount || 0);
+        const paymentAmount =
+            paymentMethod.currency === 'VES'
+                ? Number((totalUsd * currentRate).toFixed(2))
+                : Number(totalUsd.toFixed(2));
+
+        const saleResult = await saleService.create(businessId, memberId, {
+            clientId: order.clientId,
+            exchangeRateId: rateRecord.id,
+            type: SaleType.RETAIL,
+            depotId: selectedDepotId,
+            condition: Conditions.CASH,
+            items: order.items.map((it) => ({
+                productId: it.productId,
+                quantity: Number(it.quantity),
+                price: Number(it.salePrice),
+                depotId: selectedDepotId,
+            })),
+            payments: [
+                {
+                    paymentMethodId: paymentMethod.id,
+                    amount: paymentAmount,
+                    reference: meta.paymentReference || `ONLINE-#${order.orderNumber}`,
+                    exchangeRateId: rateRecord.id,
+                    cashRegisterId: openRegister.id,
+                },
+            ],
+            orderIds: [order.id],
+        });
+
+        if (!saleResult || (saleResult.status !== 200 && saleResult.status !== 201) || !saleResult.data) {
+            return {
+                status: saleResult?.status || 400,
+                message: saleResult?.message || 'No se pudo generar la factura.',
+                data: saleResult?.data || null,
+            };
+        }
+
+        const createdSale: any = saleResult.data;
+        meta.invoiced = true;
+        meta.saleId = createdSale.id;
+        meta.invoiceNumber = createdSale.invoiceNumber || createdSale.id;
+        meta.invoicedAt = new Date().toISOString();
+        if (!meta.approvedAt) meta.approvedAt = meta.invoicedAt;
+
+        await prisma.order.update({
+            where: { id: order.id },
+            data: {
+                isPaid: true,
+                status: order.status === OrderStatus.PENDING ? OrderStatus.PREPARING : order.status,
+                notes: `${ONLINE_ORDER_PREFIX}${JSON.stringify(meta)}`,
+            },
+        });
+
+        return {
+            status: 201,
+            message: `Pedido #${order.orderNumber} facturado con éxito (Factura #${meta.invoiceNumber}). Sumado a caja e inventario descontado.`,
+            data: {
+                orderId: order.id,
+                saleId: createdSale.id,
+                invoiceNumber: meta.invoiceNumber,
+                totalAmount: totalUsd,
             },
         };
     }
@@ -783,12 +1078,24 @@ export class StoreService {
                     : 'PENDIENTE de verificación';
 
             const trackingPath = meta?.trackingToken ? `/tienda/seguimiento/${meta.trackingToken}` : null;
+            const deliveryPath = meta?.deliveryToken ? `/tienda/delivery/${meta.deliveryToken}` : null;
             const trackingLine = trackingPath ? `\n\nSigue el estado de tu pedido aquí:\n${baseOrigin}${trackingPath}` : '';
 
             const waMsg =
                 `Hola ${meta?.customerName || o.client?.name || ''}, te escribimos de ${business.name}. ` +
                 `Tu Pedido Online #${o.orderNumber} por $${Number(o.totalAmount).toFixed(2)} ` +
                 `ha sido actualizado a: ${statusText}. Gracias por tu compra.${trackingLine}`;
+
+            const deliveryMsg =
+                deliveryPath && meta?.deliveryType === 'DELIVERY'
+                    ? `Entrega Pedido #${o.orderNumber} - ${business.name}\n` +
+                      `Cliente: ${meta.customerName}\n` +
+                      `Tel: ${meta.customerPhone}\n` +
+                      `Dirección: ${meta.address || '---'}\n` +
+                      `Ref: ${meta.referencePoint || '---'}` +
+                      (meta.googleMapsUrl ? `\nMapa: ${meta.googleMapsUrl}` : '') +
+                      `\n\nConfirma la entrega aquí (pide el código de 4 dígitos al cliente):\n${baseOrigin}${deliveryPath}`
+                    : '';
 
             return {
                 id: o.id,
@@ -802,7 +1109,14 @@ export class StoreService {
                 completedAt: o.completedAt,
                 clientId: o.clientId,
                 trackingPath,
-                meta,
+                deliveryPath,
+                deliveryWhatsappUrl: deliveryMsg ? `https://wa.me/?text=${encodeURIComponent(deliveryMsg)}` : null,
+                meta: meta
+                    ? {
+                          ...meta,
+                          deliveryCode: undefined,
+                      }
+                    : null,
                 items: o.items.map((it) => ({
                     id: it.id,
                     productId: it.productId,
@@ -848,10 +1162,19 @@ export class StoreService {
         const meta = parseOnlineOrderNotes(order.notes);
         let nextNotes = order.notes;
         let trackingPath: string | null = null;
+        let deliveryPath: string | null = null;
         if (meta) {
             let metaChanged = false;
             if (!meta.trackingToken) {
                 meta.trackingToken = generateTrackingToken();
+                metaChanged = true;
+            }
+            if (!meta.deliveryToken) {
+                meta.deliveryToken = generateTrackingToken();
+                metaChanged = true;
+            }
+            if (!meta.deliveryCode) {
+                meta.deliveryCode = generateDeliveryCode();
                 metaChanged = true;
             }
             if (status === OrderStatus.PREPARING && !meta.approvedAt) {
@@ -866,6 +1189,7 @@ export class StoreService {
                 nextNotes = `${ONLINE_ORDER_PREFIX}${JSON.stringify(meta)}`;
             }
             trackingPath = `/tienda/seguimiento/${meta.trackingToken}`;
+            deliveryPath = `/tienda/delivery/${meta.deliveryToken}`;
         }
 
         const updated = await prisma.order.update({
@@ -913,6 +1237,7 @@ export class StoreService {
                 status: updated.status,
                 isPaid: updated.isPaid,
                 trackingPath,
+                deliveryPath,
                 buyerWhatsappUrl: buildWhatsappUrl(buyerPhone, buyerMsg),
             },
         };

@@ -5,8 +5,10 @@ import { authMiddleware } from '@/middlewares/auth.middleware';
 const router = Router();
 const controller = new StoreController();
 
-// Rutas PÚBLICAS (sin autenticación, para compradores en /tienda/[slug] y /tienda/seguimiento/[token])
+// Rutas PÚBLICAS (sin autenticación, para compradores y repartidores)
 router.get('/public/track/:token', controller.trackPublicOrder.bind(controller));
+router.get('/public/delivery/:token', controller.getPublicDelivery.bind(controller));
+router.post('/public/delivery/:token/confirm', controller.confirmPublicDelivery.bind(controller));
 router.get('/public/:slug', controller.getPublicStorefront.bind(controller));
 router.post('/public/:slug/order', controller.createPublicOrder.bind(controller));
 
@@ -16,5 +18,6 @@ router.put('/config', authMiddleware, controller.updateConfig.bind(controller));
 router.get('/orders/pending-count', authMiddleware, controller.getPendingCount.bind(controller));
 router.get('/orders', authMiddleware, controller.listOrders.bind(controller));
 router.patch('/orders/:orderId/status', authMiddleware, controller.updateOrderStatus.bind(controller));
+router.post('/orders/:orderId/invoice', authMiddleware, controller.invoiceOrder.bind(controller));
 
 export const StoreRoute = router;

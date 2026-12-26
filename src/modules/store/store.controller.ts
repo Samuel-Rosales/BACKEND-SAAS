@@ -38,6 +38,43 @@ export class StoreController {
         }
     }
 
+    async getPublicDelivery(req: Request, res: Response) {
+        try {
+            const { token } = req.params;
+            const { status, message, data } = await service.getPublicDeliveryInfo(token);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.getPublicDelivery:', error);
+            return res.status(500).json({ message: 'Error interno al cargar datos de delivery', data: null });
+        }
+    }
+
+    async confirmPublicDelivery(req: Request, res: Response) {
+        try {
+            const { token } = req.params;
+            const { status, message, data } = await service.confirmPublicDelivery(token, req.body?.code);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.confirmPublicDelivery:', error);
+            return res.status(500).json({ message: 'Error interno al confirmar entrega', data: null });
+        }
+    }
+
+    async invoiceOrder(req: Request, res: Response) {
+        try {
+            const { businessId, memberId } = req.user;
+            const orderId = Number(req.params.orderId);
+            if (!businessId || !memberId || !orderId) {
+                return res.status(400).json({ message: 'Parámetros inválidos', data: null });
+            }
+            const { status, message, data } = await service.invoiceOnlineOrder(businessId, memberId, orderId);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.invoiceOrder:', error);
+            return res.status(500).json({ message: 'Error interno al facturar el pedido online', data: null });
+        }
+    }
+
     async getConfig(req: Request, res: Response) {
         try {
             const { businessId } = req.user;
