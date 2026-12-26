@@ -117,11 +117,36 @@ export class StoreController {
             const { businessId } = req.user;
             if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
             const origin = (req.headers.origin as string) || null;
-            const { status, message, data } = await service.listOnlineOrders(businessId, origin);
-            return res.status(status).json({ data, message });
+            const { status, message, data, pagination } = await service.listOnlineOrders(businessId, origin, {
+                search: req.query.search ? String(req.query.search) : undefined,
+                status: req.query.status ? String(req.query.status) : undefined,
+                deliveryType: req.query.deliveryType ? String(req.query.deliveryType) : undefined,
+                invoiced: req.query.invoiced ? String(req.query.invoiced) : undefined,
+                dateFrom: req.query.dateFrom ? String(req.query.dateFrom) : undefined,
+                dateTo: req.query.dateTo ? String(req.query.dateTo) : undefined,
+                page: req.query.page ? Number(req.query.page) : 1,
+                limit: req.query.limit ? Number(req.query.limit) : 10,
+            });
+            return res.status(status).json({ data, pagination, message });
         } catch (error) {
             console.error('Error in StoreController.listOrders:', error);
             return res.status(500).json({ message: 'Error interno al listar pedidos online', data: null });
+        }
+    }
+
+    async getReports(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
+            const { status, message, data } = await service.getStoreReports(
+                businessId,
+                req.query.dateFrom ? String(req.query.dateFrom) : undefined,
+                req.query.dateTo ? String(req.query.dateTo) : undefined
+            );
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.getReports:', error);
+            return res.status(500).json({ message: 'Error interno al generar reportes de tienda', data: null });
         }
     }
 

@@ -1166,7 +1166,20 @@ export class StoreService {
         };
     }
 
-    async listOnlineOrders(businessId: number, origin?: string | null) {
+    async listOnlineOrders(
+        businessId: number,
+        origin?: string | null,
+        filters?: {
+            search?: string;
+            status?: string;
+            deliveryType?: string;
+            invoiced?: string;
+            dateFrom?: string;
+            dateTo?: string;
+            page?: number;
+            limit?: number;
+        }
+    ) {
         const business = await prisma.business.findUnique({
             where: { id: businessId },
             include: { subscription: true },
@@ -1174,13 +1187,30 @@ export class StoreService {
         if (!business) return { status: 404, message: 'Negocio no encontrado.', data: null };
 
         const baseOrigin = resolveFrontendBase(origin);
+        const where: any = {
+            businessId,
+            tableId: null,
+            notes: { startsWith: ONLINE_ORDER_PREFIX },
+        };
+
+        if (filters?.status && ['PENDING', 'PREPARING', 'READY', 'DELIVERED', 'CANCELLED'].includes(filters.status)) {
+            where.status = filters.status as OrderStatus;
+        }
+        if (filters?.dateFrom || filters?.dateTo) {
+            where.createdAt = {};
+            if (filters.dateFrom) {
+                const d = new Date(`${filters.dateFrom}T00:00:00.000`);
+                if (!isNaN(d.getTime())) where.createdAt.gte = d;
+            }
+            if (filters.dateTo) {
+                const d = new Date(`${filters.dateTo}T23:59:59.999`);
+                if (!isNaN(d.getTime())) where.createdAt.lte = d;
+            }
+            if (Object.keys(where.createdAt).length === 0) delete where.createdAt;
+        }
 
         const orders = await prisma.order.findMany({
-            where: {
-                businessId,
-                tableId: null,
-                notes: { startsWith: ONLINE_ORDER_PREFIX },
-            },
+            where,
             include: {
                 items: {
                     include: {
@@ -1190,10 +1220,45 @@ export class StoreService {
                 client: { select: { id: true, name: true, ci: true, phone: true } },
             },
             orderBy: { createdAt: 'desc' },
-            take: 200,
         });
 
-        const formatted = orders.map((o) => {
+        const searchQ = String(filters?.search || '').trim().toLowerCase();
+        const deliveryFilter = String(filters?.deliveryType || '').toUpperCase();
+        const invoicedFilter = String(filters?.invoiced || '').toLowerCase();
+
+        const filtered = orders.filter((o) => {
+            const meta = parseOnlineOrderNotes(o.notes);
+            if (deliveryFilter === 'DELIVERY' || deliveryFilter === 'PICKUP') {
+                if ((meta?.deliveryType || 'PICKUP') !== deliveryFilter) return false;
+            }
+            if (invoicedFilter === 'true' && !meta?.invoiced) return false;
+            if (invoicedFilter === 'false' && meta?.invoiced) return false;
+
+            if (searchQ) {
+                const fields = [
+                    String(o.orderNumber),
+                    `#${o.orderNumber}`,
+                    String(meta?.invoiceNumber || ''),
+                    meta?.customerName || '',
+                    meta?.customerCi || '',
+                    meta?.customerPhone || '',
+                    meta?.paymentReference || '',
+                    o.client?.name || '',
+                    o.client?.ci || '',
+                ];
+                if (!fields.some((f) => f.toLowerCase().includes(searchQ))) return false;
+            }
+            return true;
+        });
+
+        const page = Math.max(1, Number(filters?.page || 1) || 1);
+        const limit = Math.min(50, Math.max(1, Number(filters?.limit || 10) || 10));
+        const total = filtered.length;
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+        const safePage = Math.min(page, totalPages);
+        const pageSlice = filtered.slice((safePage - 1) * limit, safePage * limit);
+
+        const formatted = pageSlice.map((o) => {
             const meta = parseOnlineOrderNotes(o.notes);
             const buyerPhone = meta?.customerPhone || o.client?.phone || '';
             const statusText =
@@ -1267,6 +1332,158 @@ export class StoreService {
             status: 200,
             message: 'Pedidos online obtenidos',
             data: formatted,
+            pagination: {
+                total,
+                page: safePage,
+                limit,
+                totalPages,
+            },
+        };
+    }
+
+    async getStoreReports(businessId: number, dateFrom?: string, dateTo?: string) {
+        const where: any = {
+            businessId,
+            tableId: null,
+            notes: { startsWith: ONLINE_ORDER_PREFIX },
+        };
+        if (dateFrom || dateTo) {
+            where.createdAt = {};
+            if (dateFrom) {
+                const d = new Date(`${dateFrom}T00:00:00.000`);
+                if (!isNaN(d.getTime())) where.createdAt.gte = d;
+            }
+            if (dateTo) {
+                const d = new Date(`${dateTo}T23:59:59.999`);
+                if (!isNaN(d.getTime())) where.createdAt.lte = d;
+            }
+            if (Object.keys(where.createdAt).length === 0) delete where.createdAt;
+        }
+
+        const orders = await prisma.order.findMany({
+            where,
+            include: {
+                items: {
+                    include: {
+                        product: { select: { id: true, name: true, sku: true } },
+                    },
+                },
+            },
+            orderBy: { createdAt: 'asc' },
+        });
+
+        let invoicedCount = 0;
+        let pendingCount = 0;
+        let deliveredCount = 0;
+        let cancelledCount = 0;
+        let invoicedTotalUsd = 0;
+        let invoicedTotalVes = 0;
+        let pendingTotalUsd = 0;
+
+        const pmMap = new Map<string, { name: string; count: number; totalUsd: number; totalVes: number }>();
+        const deliveryMap = {
+            DELIVERY: { count: 0, totalUsd: 0 },
+            PICKUP: { count: 0, totalUsd: 0 },
+        };
+        const productMap = new Map<number, { productId: number; name: string; sku: string; quantity: number; totalUsd: number }>();
+        const dailyMap = new Map<string, { date: string; orders: number; invoicedOrders: number; invoicedUsd: number }>();
+
+        for (const o of orders) {
+            const meta = parseOnlineOrderNotes(o.notes);
+            const totalUsd = Number(o.totalAmount || 0);
+            const totalVes = Number(meta?.totalVes || 0);
+            const isInvoiced = Boolean(meta?.invoiced);
+            const dayKey = new Date(o.createdAt).toISOString().slice(0, 10);
+
+            const dayRow = dailyMap.get(dayKey) || { date: dayKey, orders: 0, invoicedOrders: 0, invoicedUsd: 0 };
+            dayRow.orders += 1;
+
+            if (o.status === OrderStatus.CANCELLED) {
+                cancelledCount += 1;
+            } else if (o.status === OrderStatus.DELIVERED) {
+                deliveredCount += 1;
+            }
+
+            if (isInvoiced) {
+                invoicedCount += 1;
+                invoicedTotalUsd += totalUsd;
+                invoicedTotalVes += totalVes;
+                dayRow.invoicedOrders += 1;
+                dayRow.invoicedUsd += totalUsd;
+
+                const pmName = meta?.paymentMethodName || 'Otro';
+                const pmRow = pmMap.get(pmName) || { name: pmName, count: 0, totalUsd: 0, totalVes: 0 };
+                pmRow.count += 1;
+                pmRow.totalUsd += totalUsd;
+                pmRow.totalVes += totalVes;
+                pmMap.set(pmName, pmRow);
+
+                const dtype = meta?.deliveryType === 'DELIVERY' ? 'DELIVERY' : 'PICKUP';
+                deliveryMap[dtype].count += 1;
+                deliveryMap[dtype].totalUsd += totalUsd;
+
+                for (const it of o.items) {
+                    const prev = productMap.get(it.productId) || {
+                        productId: it.productId,
+                        name: it.product?.name || it.notes || `Producto #${it.productId}`,
+                        sku: it.product?.sku || '',
+                        quantity: 0,
+                        totalUsd: 0,
+                    };
+                    prev.quantity += Number(it.quantity || 0);
+                    prev.totalUsd += Number(it.subTotal || 0);
+                    productMap.set(it.productId, prev);
+                }
+            } else if (o.status !== OrderStatus.CANCELLED) {
+                pendingCount += 1;
+                pendingTotalUsd += totalUsd;
+            }
+
+            dailyMap.set(dayKey, dayRow);
+        }
+
+        const totalOrders = orders.length;
+        const avgTicketUsd = invoicedCount > 0 ? invoicedTotalUsd / invoicedCount : 0;
+        const conversionRate = totalOrders > 0 ? (invoicedCount / totalOrders) * 100 : 0;
+
+        return {
+            status: 200,
+            message: 'Reportes de tienda online generados',
+            data: {
+                kpis: {
+                    totalOrders,
+                    invoicedCount,
+                    pendingCount,
+                    deliveredCount,
+                    cancelledCount,
+                    invoicedTotalUsd: Number(invoicedTotalUsd.toFixed(2)),
+                    invoicedTotalVes: Number(invoicedTotalVes.toFixed(2)),
+                    pendingTotalUsd: Number(pendingTotalUsd.toFixed(2)),
+                    avgTicketUsd: Number(avgTicketUsd.toFixed(2)),
+                    conversionRate: Number(conversionRate.toFixed(1)),
+                },
+                byPaymentMethod: Array.from(pmMap.values())
+                    .map((r) => ({ ...r, totalUsd: Number(r.totalUsd.toFixed(2)), totalVes: Number(r.totalVes.toFixed(2)) }))
+                    .sort((a, b) => b.totalUsd - a.totalUsd),
+                byDeliveryType: {
+                    DELIVERY: {
+                        count: deliveryMap.DELIVERY.count,
+                        totalUsd: Number(deliveryMap.DELIVERY.totalUsd.toFixed(2)),
+                    },
+                    PICKUP: {
+                        count: deliveryMap.PICKUP.count,
+                        totalUsd: Number(deliveryMap.PICKUP.totalUsd.toFixed(2)),
+                    },
+                },
+                topProducts: Array.from(productMap.values())
+                    .map((r) => ({ ...r, totalUsd: Number(r.totalUsd.toFixed(2)) }))
+                    .sort((a, b) => b.quantity - a.quantity || b.totalUsd - a.totalUsd)
+                    .slice(0, 10),
+                dailySeries: Array.from(dailyMap.values()).map((r) => ({
+                    ...r,
+                    invoicedUsd: Number(r.invoicedUsd.toFixed(2)),
+                })),
+            },
         };
     }
 
