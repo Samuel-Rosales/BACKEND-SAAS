@@ -1,0 +1,79 @@
+import { Request, Response } from 'express';
+import { StoreService } from './store.service';
+
+const service = new StoreService();
+
+export class StoreController {
+    async getPublicStorefront(req: Request, res: Response) {
+        try {
+            const { slug } = req.params;
+            const { status, message, data } = await service.getPublicStorefront(slug);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.getPublicStorefront:', error);
+            return res.status(500).json({ message: 'Error interno al cargar la tienda online', data: null });
+        }
+    }
+
+    async createPublicOrder(req: Request, res: Response) {
+        try {
+            const { slug } = req.params;
+            const { status, message, data } = await service.createPublicOrder(slug, req.body);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.createPublicOrder:', error);
+            return res.status(500).json({ message: 'Error interno al registrar el pedido online', data: null });
+        }
+    }
+
+    async getConfig(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
+            const { status, message, data } = await service.getStoreConfig(businessId);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.getConfig:', error);
+            return res.status(500).json({ message: 'Error interno al obtener configuración de tienda', data: null });
+        }
+    }
+
+    async updateConfig(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
+            const { status, message, data } = await service.updateStoreConfig(businessId, req.body);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.updateConfig:', error);
+            return res.status(500).json({ message: 'Error interno al actualizar configuración de tienda', data: null });
+        }
+    }
+
+    async listOrders(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
+            const { status, message, data } = await service.listOnlineOrders(businessId);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.listOrders:', error);
+            return res.status(500).json({ message: 'Error interno al listar pedidos online', data: null });
+        }
+    }
+
+    async updateOrderStatus(req: Request, res: Response) {
+        try {
+            const { businessId } = req.user;
+            const orderId = Number(req.params.orderId);
+            if (!businessId || !orderId) {
+                return res.status(400).json({ message: 'Parámetros inválidos', data: null });
+            }
+            const { status, message, data } = await service.updateOrderStatus(businessId, orderId, req.body.status);
+            return res.status(status).json({ data, message });
+        } catch (error) {
+            console.error('Error in StoreController.updateOrderStatus:', error);
+            return res.status(500).json({ message: 'Error interno al actualizar estado del pedido', data: null });
+        }
+    }
+}

@@ -1,0 +1,679 @@
+import { prisma } from '@/configs';
+import { OrderStatus } from '@prisma/client';
+import { resolveBusinessExchangeRate } from '@/utils/resolve-exchange-rate';
+
+export const ONLINE_ORDER_PREFIX = '__ONLINE_ORDER__:';
+
+export interface OnlineStoreConfig {
+    enabled: boolean;
+    welcomeMessage?: string;
+    whatsappPhone?: string;
+    allowPickup: boolean;
+    allowDelivery: boolean;
+    deliveryNote?: string;
+    primaryColor?: string;
+}
+
+export interface OnlineOrderMeta {
+    source: 'ONLINE_STORE';
+    customerName: string;
+    customerCi: string;
+    customerPhone: string;
+    deliveryType: 'PICKUP' | 'DELIVERY';
+    address?: string;
+    referencePoint?: string;
+    gpsLat?: number | null;
+    gpsLng?: number | null;
+    googleMapsUrl?: string | null;
+    paymentMethodId: number;
+    paymentMethodName: string;
+    paymentReference?: string;
+    proofImage: string;
+    exchangeRate: number;
+    totalVes: number;
+    createdAt: string;
+    approvedAt?: string | null;
+}
+
+const DEFAULT_STORE_CONFIG: OnlineStoreConfig = {
+    enabled: true,
+    welcomeMessage: 'Bienvenido a nuestra tienda online. Haz tu pedido fácil y rápido.',
+    whatsappPhone: '',
+    allowPickup: true,
+    allowDelivery: true,
+    deliveryNote: 'Coordinamos el delivery al aprobar tu pedido.',
+    primaryColor: '#2563eb',
+};
+
+export function makeStoreSlug(name: string, id: number): string {
+    const clean = (name || 'tienda')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'tienda';
+    return `${clean}-${id}`;
+}
+
+export function parseBusinessIdFromSlug(slug: string): number | null {
+    const s = String(slug || '').trim();
+    const match = s.match(/-(\d+)$/);
+    if (match) {
+        const id = Number(match[1]);
+        return id > 0 ? id : null;
+    }
+    if (/^\d+$/.test(s)) {
+        const id = Number(s);
+        return id > 0 ? id : null;
+    }
+    return null;
+}
+
+function normalizeWhatsappNumber(raw?: string | null): string {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('0') && digits.length === 11) return `58${digits.slice(1)}`;
+    if (digits.length === 10 && digits.startsWith('4')) return `58${digits}`;
+    return digits;
+}
+
+export function buildWhatsappUrl(phone: string, message: string): string | null {
+    const clean = normalizeWhatsappNumber(phone);
+    if (!clean) return null;
+    return `https://wa.me/${clean}?text=${encodeURIComponent(message)}`;
+}
+
+function extractStoreConfig(ticketConfig: any, fallbackPhone?: string | null): OnlineStoreConfig {
+    const saved = ticketConfig && typeof ticketConfig === 'object' ? ticketConfig.onlineStore : null;
+    return {
+        ...DEFAULT_STORE_CONFIG,
+        whatsappPhone: fallbackPhone || '',
+        ...(saved && typeof saved === 'object' ? saved : {}),
+    };
+}
+
+function isEnterpriseActive(business: any): boolean {
+    if (!business) return false;
+    if (business.billingExempt || business.isWarehouseHub) return true;
+    const sub = business.subscription;
+    if (!sub) return false;
+    const isEnt = String(sub.planType || '').toUpperCase() === 'ENTERPRISE';
+    const isAct = String(sub.status || '').toUpperCase() === 'ACTIVE';
+    const notExpired = !sub.endDate || new Date(sub.endDate).getTime() >= Date.now() - 86400_000;
+    return isEnt && isAct && notExpired;
+}
+
+export function parseOnlineOrderNotes(notes?: string | null): OnlineOrderMeta | null {
+    if (!notes || !notes.startsWith(ONLINE_ORDER_PREFIX)) return null;
+    try {
+        return JSON.parse(notes.slice(ONLINE_ORDER_PREFIX.length)) as OnlineOrderMeta;
+    } catch {
+        return null;
+    }
+}
+
+export class StoreService {
+    async getPublicStorefront(slug: string) {
+        const businessId = parseBusinessIdFromSlug(slug);
+        if (!businessId) {
+            return { status: 404, message: 'Tienda no encontrada.', data: null };
+        }
+
+        const business = await prisma.business.findUnique({
+            where: { id: businessId },
+            include: { subscription: true },
+        });
+
+        if (!business) {
+            return { status: 404, message: 'Tienda no encontrada.', data: null };
+        }
+
+        if (!isEnterpriseActive(business)) {
+            return {
+                status: 403,
+                message: 'La tienda online es exclusiva para negocios con plan ENTERPRISE activo.',
+                data: { businessName: business.name, planRequired: 'ENTERPRISE' },
+            };
+        }
+
+        const storeConfig = extractStoreConfig(business.ticketConfig, business.closingNotificationPhone);
+        if (!storeConfig.enabled) {
+            return {
+                status: 403,
+                message: 'Esta tienda online se encuentra pausada temporalmente.',
+                data: { businessName: business.name, paused: true },
+            };
+        }
+
+        const [rateRecord, categories, paymentMethods, products] = await Promise.all([
+            resolveBusinessExchangeRate(businessId, prisma),
+            prisma.category.findMany({
+                where: { businessId },
+                orderBy: { name: 'asc' },
+                select: { id: true, name: true },
+            }),
+            prisma.paymentMethod.findMany({
+                where: { businessId, isActive: true },
+                orderBy: { name: 'asc' },
+                select: { id: true, name: true, type: true, currency: true },
+            }),
+            prisma.product.findMany({
+                where: { businessId, isActive: true },
+                include: {
+                    category: { select: { id: true, name: true } },
+                    unit: { select: { id: true, name: true, symbol: true } },
+                    tax: { select: { id: true, name: true, rate: true } },
+                    stockLots: {
+                        where: { quantity: { gt: 0 } },
+                        select: { quantity: true },
+                    },
+                },
+                orderBy: { name: 'asc' },
+                take: 1000,
+            }),
+        ]);
+
+        const rate = Number(rateRecord?.rate || 0);
+        const mappedProducts = products.map((p: any) => {
+            const stock = (p.stockLots || []).reduce(
+                (sum: number, l: any) => sum + Number(l.quantity || 0),
+                0
+            );
+            const taxRate = Number(p.tax?.rate || 0);
+            const basePrice = Number(p.salePrice || 0);
+            return {
+                id: p.id,
+                name: p.name,
+                sku: p.sku,
+                description: p.description,
+                imageUrl: p.imageUrl,
+                type: p.type,
+                salePrice: basePrice,
+                taxRate,
+                priceWithTax: Number((basePrice * (1 + taxRate / 100)).toFixed(2)),
+                currentStock: stock,
+                categoryId: p.categoryId,
+                categoryName: p.category?.name || 'General',
+                unitSymbol: p.unit?.symbol || 'Und',
+            };
+        });
+
+        return {
+            status: 200,
+            message: 'Tienda cargada exitosamente',
+            data: {
+                business: {
+                    id: business.id,
+                    name: business.name,
+                    address: business.address,
+                    logoUrl: business.logoUrl,
+                    document: business.document,
+                    slug: makeStoreSlug(business.name, business.id),
+                },
+                exchangeRate: rate,
+                storeConfig,
+                categories,
+                paymentMethods,
+                products: mappedProducts,
+            },
+        };
+    }
+
+    async createPublicOrder(slug: string, body: any) {
+        const businessId = parseBusinessIdFromSlug(slug);
+        if (!businessId) {
+            return { status: 404, message: 'Tienda no encontrada.', data: null };
+        }
+
+        const business = await prisma.business.findUnique({
+            where: { id: businessId },
+            include: { subscription: true },
+        });
+        if (!business) {
+            return { status: 404, message: 'Tienda no encontrada.', data: null };
+        }
+        if (!isEnterpriseActive(business)) {
+            return { status: 403, message: 'Tienda disponible solo para plan ENTERPRISE activo.', data: null };
+        }
+
+        const storeConfig = extractStoreConfig(business.ticketConfig, business.closingNotificationPhone);
+        if (!storeConfig.enabled) {
+            return { status: 403, message: 'Esta tienda se encuentra pausada temporalmente.', data: null };
+        }
+
+        const customerName = String(body.customerName || '').trim();
+        const customerCi = String(body.customerCi || '').trim();
+        const customerPhone = String(body.customerPhone || '').trim();
+        const deliveryType: 'PICKUP' | 'DELIVERY' = body.deliveryType === 'DELIVERY' ? 'DELIVERY' : 'PICKUP';
+        const address = String(body.address || '').trim();
+        const referencePoint = String(body.referencePoint || '').trim();
+        const gpsLat = body.gpsLat != null && body.gpsLat !== '' ? Number(body.gpsLat) : null;
+        const gpsLng = body.gpsLng != null && body.gpsLng !== '' ? Number(body.gpsLng) : null;
+        const paymentMethodId = Number(body.paymentMethodId);
+        const paymentReference = String(body.paymentReference || '').trim();
+        const proofImage = String(body.proofImage || '').trim();
+        const items = Array.isArray(body.items) ? body.items : [];
+
+        if (!customerName || !customerCi || !customerPhone) {
+            return { status: 400, message: 'Debes indicar nombre, cédula y teléfono (WhatsApp).', data: null };
+        }
+        if (items.length === 0) {
+            return { status: 400, message: 'El carrito está vacío.', data: null };
+        }
+        if (deliveryType === 'DELIVERY' && (!address || !referencePoint)) {
+            return {
+                status: 400,
+                message: 'Para delivery debes indicar dirección exacta y punto de referencia.',
+                data: null,
+            };
+        }
+        if (!paymentMethodId || paymentMethodId <= 0) {
+            return { status: 400, message: 'Selecciona un método de pago.', data: null };
+        }
+        if (!proofImage || !proofImage.startsWith('data:image/')) {
+            return {
+                status: 400,
+                message: 'Debes subir la captura del comprobante de pago.',
+                data: null,
+            };
+        }
+        if (proofImage.length > 2_500_000) {
+            return {
+                status: 400,
+                message: 'La imagen del comprobante es demasiado grande. Intenta con otra captura.',
+                data: null,
+            };
+        }
+
+        const [rateRecord, paymentMethod] = await Promise.all([
+            resolveBusinessExchangeRate(businessId, prisma),
+            prisma.paymentMethod.findFirst({ where: { id: paymentMethodId, businessId, isActive: true } }),
+        ]);
+
+        if (!paymentMethod) {
+            return { status: 400, message: 'Método de pago inválido.', data: null };
+        }
+
+        const productIds: number[] = Array.from(
+            new Set(
+                items
+                    .map((it: any) => Number(it.productId))
+                    .filter((id: number) => Number.isFinite(id) && id > 0)
+            )
+        );
+        const dbProducts = await prisma.product.findMany({
+            where: { businessId, id: { in: productIds }, isActive: true },
+            include: { tax: { select: { rate: true } } },
+        });
+        const productMap = new Map<number, any>(dbProducts.map((p) => [p.id, p]));
+
+        let subTotalNum = 0;
+        let taxAmountNum = 0;
+        const orderItemsData: Array<{
+            productId: number;
+            quantity: number;
+            salePrice: number;
+            subTotal: number;
+            notes: string;
+        }> = [];
+
+        for (const reqItem of items) {
+            const pid = Number(reqItem.productId);
+            const qty = Number(reqItem.quantity);
+            const prod = productMap.get(pid);
+            if (!prod || !qty || qty <= 0) continue;
+
+            const unitPrice = Number(prod.salePrice || 0);
+            const lineSub = unitPrice * qty;
+            const lineTax = (lineSub * Number(prod.tax?.rate || 0)) / 100;
+            subTotalNum += lineSub;
+            taxAmountNum += lineTax;
+
+            orderItemsData.push({
+                productId: prod.id,
+                quantity: qty,
+                salePrice: Number(unitPrice.toFixed(2)),
+                subTotal: Number(lineSub.toFixed(2)),
+                notes: prod.name,
+            });
+        }
+
+        if (orderItemsData.length === 0) {
+            return { status: 400, message: 'Ninguno de los productos seleccionados está disponible.', data: null };
+        }
+
+        const subTotalRounded = Number(subTotalNum.toFixed(2));
+        const taxAmountRounded = Number(taxAmountNum.toFixed(2));
+        const totalNum = Number((subTotalRounded + taxAmountRounded).toFixed(2));
+        const rate = Number(rateRecord?.rate || 0);
+        const totalVes = rate > 0 ? Number((totalNum * rate).toFixed(2)) : 0;
+        const googleMapsUrl =
+            gpsLat != null && gpsLng != null && !isNaN(gpsLat) && !isNaN(gpsLng)
+                ? `https://maps.google.com/?q=${gpsLat},${gpsLng}`
+                : null;
+
+        // Find or create Client in this business
+        let client = await prisma.client.findFirst({
+            where: { businessId, ci: customerCi },
+        });
+        if (!client) {
+            client = await prisma.client.create({
+                data: {
+                    businessId,
+                    name: customerName,
+                    ci: customerCi,
+                    phone: customerPhone,
+                    address: deliveryType === 'DELIVERY' ? address : 'Retiro en tienda',
+                },
+            });
+        }
+
+        const lastOrder = await prisma.order.findFirst({
+            where: { businessId },
+            orderBy: { orderNumber: 'desc' },
+            select: { orderNumber: true },
+        });
+        const nextOrderNumber = (lastOrder?.orderNumber || 0) + 1;
+
+        const meta: OnlineOrderMeta = {
+            source: 'ONLINE_STORE',
+            customerName,
+            customerCi,
+            customerPhone,
+            deliveryType,
+            address: deliveryType === 'DELIVERY' ? address : undefined,
+            referencePoint: deliveryType === 'DELIVERY' ? referencePoint : undefined,
+            gpsLat,
+            gpsLng,
+            googleMapsUrl,
+            paymentMethodId: paymentMethod.id,
+            paymentMethodName: paymentMethod.name,
+            paymentReference: paymentReference || undefined,
+            proofImage,
+            exchangeRate: rate,
+            totalVes,
+            createdAt: new Date().toISOString(),
+            approvedAt: null,
+        };
+
+        const order = await prisma.order.create({
+            data: {
+                businessId,
+                tableId: null,
+                clientId: client.id,
+                orderNumber: nextOrderNumber,
+                status: OrderStatus.PENDING,
+                isPaid: false,
+                notes: `${ONLINE_ORDER_PREFIX}${JSON.stringify(meta)}`,
+                subTotal: subTotalRounded,
+                taxAmount: taxAmountRounded,
+                totalAmount: totalNum,
+                items: {
+                    create: orderItemsData,
+                },
+            },
+            include: { items: true },
+        });
+
+        const deliverySummary =
+            deliveryType === 'DELIVERY'
+                ? `Delivery\nDir: ${address}\nRef: ${referencePoint}${googleMapsUrl ? `\nGPS: ${googleMapsUrl}` : ''}`
+                : 'Retiro en tienda';
+
+        const storeMsg =
+            `Nuevo Pedido Online #${order.orderNumber} - ${business.name}\n` +
+            `Cliente: ${customerName} (${customerCi})\n` +
+            `Tel: ${customerPhone}\n` +
+            `Entrega: ${deliverySummary}\n` +
+            `Pago: ${paymentMethod.name}${paymentReference ? ` (Ref: ${paymentReference})` : ''}\n` +
+            `Total: $${totalNum.toFixed(2)}${totalVes > 0 ? ` (${totalVes.toFixed(2)} Bs)` : ''}\n` +
+            `Comprobante adjunto en Guardián.`;
+
+        const storeWhatsappUrl = buildWhatsappUrl(
+            storeConfig.whatsappPhone || business.closingNotificationPhone || '',
+            storeMsg
+        );
+
+        return {
+            status: 201,
+            message: `Pedido #${order.orderNumber} enviado exitosamente.`,
+            data: {
+                id: order.id,
+                orderNumber: order.orderNumber,
+                totalAmount: totalNum,
+                totalVes,
+                deliveryType,
+                storeWhatsappUrl,
+            },
+        };
+    }
+
+    async getStoreConfig(businessId: number) {
+        const business = await prisma.business.findUnique({
+            where: { id: businessId },
+            include: { subscription: true },
+        });
+        if (!business) return { status: 404, message: 'Negocio no encontrado.', data: null };
+
+        const isEnterprise = isEnterpriseActive(business);
+        const slug = makeStoreSlug(business.name, business.id);
+        const config = extractStoreConfig(business.ticketConfig, business.closingNotificationPhone);
+
+        return {
+            status: 200,
+            message: 'Configuración de tienda obtenida',
+            data: {
+                isEnterprise,
+                planType: business.subscription?.planType || 'TRIAL',
+                slug,
+                storeUrlPath: `/tienda/${slug}`,
+                config,
+            },
+        };
+    }
+
+    async updateStoreConfig(businessId: number, body: Partial<OnlineStoreConfig>) {
+        const business = await prisma.business.findUnique({
+            where: { id: businessId },
+            include: { subscription: true },
+        });
+        if (!business) return { status: 404, message: 'Negocio no encontrado.', data: null };
+        if (!isEnterpriseActive(business)) {
+            return {
+                status: 403,
+                message: 'La tienda online es exclusiva para planes ENTERPRISE activos.',
+                data: null,
+            };
+        }
+
+        const currentTicketConfig =
+            business.ticketConfig && typeof business.ticketConfig === 'object'
+                ? (business.ticketConfig as Record<string, any>)
+                : {};
+        const currentStore = extractStoreConfig(currentTicketConfig, business.closingNotificationPhone);
+
+        const nextStore: OnlineStoreConfig = {
+            enabled: body.enabled !== undefined ? Boolean(body.enabled) : currentStore.enabled,
+            welcomeMessage: body.welcomeMessage !== undefined ? String(body.welcomeMessage).trim() : currentStore.welcomeMessage,
+            whatsappPhone: body.whatsappPhone !== undefined ? String(body.whatsappPhone).trim() : currentStore.whatsappPhone,
+            allowPickup: body.allowPickup !== undefined ? Boolean(body.allowPickup) : currentStore.allowPickup,
+            allowDelivery: body.allowDelivery !== undefined ? Boolean(body.allowDelivery) : currentStore.allowDelivery,
+            deliveryNote: body.deliveryNote !== undefined ? String(body.deliveryNote).trim() : currentStore.deliveryNote,
+            primaryColor: body.primaryColor !== undefined ? String(body.primaryColor).trim() : currentStore.primaryColor,
+        };
+
+        await prisma.business.update({
+            where: { id: businessId },
+            data: {
+                ticketConfig: {
+                    ...currentTicketConfig,
+                    onlineStore: nextStore as any,
+                } as any,
+            },
+        });
+
+        const slug = makeStoreSlug(business.name, business.id);
+        return {
+            status: 200,
+            message: 'Configuración de tienda online actualizada.',
+            data: {
+                slug,
+                storeUrlPath: `/tienda/${slug}`,
+                config: nextStore,
+            },
+        };
+    }
+
+    async listOnlineOrders(businessId: number) {
+        const business = await prisma.business.findUnique({
+            where: { id: businessId },
+            include: { subscription: true },
+        });
+        if (!business) return { status: 404, message: 'Negocio no encontrado.', data: null };
+
+        const orders = await prisma.order.findMany({
+            where: {
+                businessId,
+                tableId: null,
+                notes: { startsWith: ONLINE_ORDER_PREFIX },
+            },
+            include: {
+                items: {
+                    include: {
+                        product: { select: { id: true, name: true, sku: true, imageUrl: true } },
+                    },
+                },
+                client: { select: { id: true, name: true, ci: true, phone: true } },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 200,
+        });
+
+        const formatted = orders.map((o) => {
+            const meta = parseOnlineOrderNotes(o.notes);
+            const buyerPhone = meta?.customerPhone || o.client?.phone || '';
+            const statusText =
+                o.status === OrderStatus.PREPARING
+                    ? 'APROBADO y en preparación'
+                    : o.status === OrderStatus.READY
+                    ? meta?.deliveryType === 'DELIVERY'
+                        ? 'LISTO y en camino para delivery'
+                        : 'LISTO para retirar en tienda'
+                    : o.status === OrderStatus.DELIVERED
+                    ? 'ENTREGADO'
+                    : o.status === OrderStatus.CANCELLED
+                    ? 'CANCELADO'
+                    : 'PENDIENTE de verificación';
+
+            const waMsg =
+                `Hola ${meta?.customerName || o.client?.name || ''}, te escribimos de ${business.name}. ` +
+                `Tu Pedido Online #${o.orderNumber} por $${Number(o.totalAmount).toFixed(2)} ` +
+                `ha sido actualizado a: ${statusText}. Gracias por tu compra.`;
+
+            return {
+                id: o.id,
+                orderNumber: o.orderNumber,
+                status: o.status,
+                isPaid: o.isPaid,
+                subTotal: Number(o.subTotal),
+                taxAmount: Number(o.taxAmount),
+                totalAmount: Number(o.totalAmount),
+                createdAt: o.createdAt,
+                completedAt: o.completedAt,
+                clientId: o.clientId,
+                meta,
+                items: o.items.map((it) => ({
+                    id: it.id,
+                    productId: it.productId,
+                    name: it.product?.name || it.notes || `Producto #${it.productId}`,
+                    sku: it.product?.sku || '',
+                    imageUrl: it.product?.imageUrl || null,
+                    quantity: Number(it.quantity),
+                    salePrice: Number(it.salePrice),
+                    subTotal: Number(it.subTotal),
+                })),
+                buyerWhatsappUrl: buildWhatsappUrl(buyerPhone, waMsg),
+            };
+        });
+
+        return {
+            status: 200,
+            message: 'Pedidos online obtenidos',
+            data: formatted,
+        };
+    }
+
+    async updateOrderStatus(businessId: number, orderId: number, status: OrderStatus) {
+        const validStatuses: OrderStatus[] = [
+            OrderStatus.PENDING,
+            OrderStatus.PREPARING,
+            OrderStatus.READY,
+            OrderStatus.DELIVERED,
+            OrderStatus.CANCELLED,
+        ];
+        if (!validStatuses.includes(status)) {
+            return { status: 400, message: 'Estado inválido.', data: null };
+        }
+
+        const [business, order] = await Promise.all([
+            prisma.business.findUnique({ where: { id: businessId } }),
+            prisma.order.findFirst({ where: { id: orderId, businessId, tableId: null } }),
+        ]);
+
+        if (!business || !order) {
+            return { status: 404, message: 'Pedido online no encontrado.', data: null };
+        }
+
+        const meta = parseOnlineOrderNotes(order.notes);
+        let nextNotes = order.notes;
+        if (meta && status === OrderStatus.PREPARING && !meta.approvedAt) {
+            meta.approvedAt = new Date().toISOString();
+            nextNotes = `${ONLINE_ORDER_PREFIX}${JSON.stringify(meta)}`;
+        }
+
+        const updated = await prisma.order.update({
+            where: { id: order.id },
+            data: {
+                status,
+                notes: nextNotes,
+                isPaid: status === OrderStatus.PREPARING || status === OrderStatus.READY || status === OrderStatus.DELIVERED ? true : order.isPaid,
+                completedAt: status === OrderStatus.DELIVERED ? new Date() : order.completedAt,
+            },
+        });
+
+        const buyerPhone = meta?.customerPhone || '';
+        const waLabel =
+            status === OrderStatus.PREPARING
+                ? 'ha sido APROBADO y ya está en preparación'
+                : status === OrderStatus.READY
+                ? meta?.deliveryType === 'DELIVERY'
+                    ? 'ya está LISTO y salió en delivery hacia tu dirección'
+                    : 'ya está LISTO para que pases a retirarlo en tienda'
+                : status === OrderStatus.DELIVERED
+                ? 'fue ENTREGADO. Gracias por tu compra'
+                : status === OrderStatus.CANCELLED
+                ? 'no pudo ser aprobado / fue cancelado. Contáctanos para más información'
+                : 'está en revisión';
+
+        const buyerMsg =
+            `Hola ${meta?.customerName || 'cliente'}, te escribimos de ${business.name}.\n\n` +
+            `Tu Pedido Online #${order.orderNumber} por $${Number(order.totalAmount).toFixed(2)}` +
+            `${meta?.totalVes ? ` (${Number(meta.totalVes).toFixed(2)} Bs)` : ''} ${waLabel}.` +
+            (meta?.deliveryType === 'DELIVERY' && meta?.address
+                ? `\n\nEntrega: Delivery\nDirección: ${meta.address}\nReferencia: ${meta.referencePoint || '---'}`
+                : '\n\nEntrega: Retiro en tienda');
+
+        return {
+            status: 200,
+            message: 'Estado del pedido actualizado.',
+            data: {
+                id: updated.id,
+                orderNumber: updated.orderNumber,
+                status: updated.status,
+                isPaid: updated.isPaid,
+                buyerWhatsappUrl: buildWhatsappUrl(buyerPhone, buyerMsg),
+            },
+        };
+    }
+}

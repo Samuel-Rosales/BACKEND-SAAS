@@ -33,6 +33,7 @@ import { MovementsReportRoute } from '@/modules/report/movements/movements-repor
 import { AdminRoute } from '@/modules/admin';
 import { adminNotificationService } from '@/modules/admin/notifications/admin-notification.service';
 import { AiRoute } from '@/modules/ai';
+import { StoreRoute } from '@/modules/store/store.route';
 import { initCronJobs } from '@/cron';
 
 export class Server {
@@ -121,7 +122,8 @@ export class Server {
             adminBusiness: `${this.prefix}/admin/business`,
             adminSubscriptionPayments: `${this.prefix}/admin/subscription-payments`,
             adminUsers: `${this.prefix}/admin/users`,
-            ai: `${this.prefix}/ai`
+            ai: `${this.prefix}/ai`,
+            store: `${this.prefix}/store`
         };
 
         this.dbConnection();
@@ -208,6 +210,7 @@ export class Server {
         this.app.use(this.paths.movementsReports, MovementsReportRoute);
         this.app.use(this.paths.admin, AdminRoute);
         this.app.use(this.paths.ai, AiRoute);
+        this.app.use(this.paths.store, StoreRoute);
 
         this.app.use((req, res) => {
             //console.log(`[404 ERROR] Se intentó acceder a: ${req.originalUrl}`);

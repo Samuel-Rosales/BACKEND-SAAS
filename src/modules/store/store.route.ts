@@ -1,0 +1,18 @@
+import { Router } from 'express';
+import { StoreController } from './store.controller';
+import { authMiddleware } from '@/middlewares/auth.middleware';
+
+const router = Router();
+const controller = new StoreController();
+
+// Rutas PÚBLICAS (sin autenticación, para compradores en /tienda/[slug])
+router.get('/public/:slug', controller.getPublicStorefront.bind(controller));
+router.post('/public/:slug/order', controller.createPublicOrder.bind(controller));
+
+// Rutas PRIVADAS (comerciante autenticado dentro de Guardián)
+router.get('/config', authMiddleware, controller.getConfig.bind(controller));
+router.put('/config', authMiddleware, controller.updateConfig.bind(controller));
+router.get('/orders', authMiddleware, controller.listOrders.bind(controller));
+router.patch('/orders/:orderId/status', authMiddleware, controller.updateOrderStatus.bind(controller));
+
+export const StoreRoute = router;
