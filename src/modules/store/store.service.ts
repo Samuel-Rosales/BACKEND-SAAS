@@ -6,6 +6,7 @@ export const ONLINE_ORDER_PREFIX = '__ONLINE_ORDER__:';
 
 export interface OnlineStoreConfig {
     enabled: boolean;
+    slug?: string;
     welcomeMessage?: string;
     whatsappPhone?: string;
     allowPickup: boolean;
@@ -76,6 +77,26 @@ export function parseBusinessIdFromSlug(slug: string): number | null {
         return id > 0 ? id : null;
     }
     return null;
+}
+
+export async function findConflictingBusinessBySlug(
+    nameOrSlug: string,
+    excludeBusinessId?: number,
+    db: any = prisma
+) {
+    const normalized = slugifyStoreName(nameOrSlug);
+    const businesses = await db.business.findMany({
+        select: { id: true, name: true, ticketConfig: true },
+    });
+    return (
+        businesses.find((b: any) => {
+            if (excludeBusinessId && b.id === excludeBusinessId) return false;
+            const customSlug = b.ticketConfig?.onlineStore?.slug;
+            const matchesName = slugifyStoreName(b.name) === normalized;
+            const matchesCustom = customSlug && slugifyStoreName(customSlug) === normalized;
+            return matchesName || matchesCustom;
+        }) || null
+    );
 }
 
 async function resolveBusinessBySlug(slug: string) {
@@ -235,7 +256,7 @@ export class StoreService {
                     address: business.address,
                     logoUrl: business.logoUrl,
                     document: business.document,
-                    slug: makeStoreSlug(business.name, business.id),
+                    slug: makeStoreSlug(business.name, business.id, storeConfig.slug),
                 },
                 exchangeRate: rate,
                 storeConfig,
@@ -476,8 +497,8 @@ export class StoreService {
         if (!business) return { status: 404, message: 'Negocio no encontrado.', data: null };
 
         const isEnterprise = isEnterpriseActive(business);
-        const slug = makeStoreSlug(business.name, business.id);
         const config = extractStoreConfig(business.ticketConfig, business.closingNotificationPhone);
+        const slug = makeStoreSlug(business.name, business.id, config.slug);
 
         return {
             status: 200,
@@ -511,9 +532,25 @@ export class StoreService {
                 ? (business.ticketConfig as Record<string, any>)
                 : {};
         const currentStore = extractStoreConfig(currentTicketConfig, business.closingNotificationPhone);
+        const requestedSlug =
+            body.slug !== undefined && String(body.slug).trim() !== ''
+                ? slugifyStoreName(String(body.slug))
+                : currentStore.slug;
+
+        if (requestedSlug) {
+            const conflict = await findConflictingBusinessBySlug(requestedSlug, businessId);
+            if (conflict) {
+                return {
+                    status: 409,
+                    message: 'Ya existe otra tienda con ese enlace o nombre. Elige uno distinto.',
+                    data: null,
+                };
+            }
+        }
 
         const nextStore: OnlineStoreConfig = {
             enabled: body.enabled !== undefined ? Boolean(body.enabled) : currentStore.enabled,
+            slug: requestedSlug || slugifyStoreName(business.name),
             welcomeMessage: body.welcomeMessage !== undefined ? String(body.welcomeMessage).trim() : currentStore.welcomeMessage,
             whatsappPhone: body.whatsappPhone !== undefined ? String(body.whatsappPhone).trim() : currentStore.whatsappPhone,
             allowPickup: body.allowPickup !== undefined ? Boolean(body.allowPickup) : currentStore.allowPickup,
@@ -532,7 +569,7 @@ export class StoreService {
             },
         });
 
-        const slug = makeStoreSlug(business.name, business.id);
+        const slug = makeStoreSlug(business.name, business.id, nextStore.slug);
         return {
             status: 200,
             message: 'Configuración de tienda online actualizada.',
