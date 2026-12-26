@@ -202,10 +202,11 @@ function isEnterpriseActive(business: any): boolean {
     if (business.billingExempt || business.isWarehouseHub) return true;
     const sub = business.subscription;
     if (!sub) return false;
-    const isEnt = String(sub.planType || '').toUpperCase() === 'ENTERPRISE';
+    const plan = String(sub.planType || '').toUpperCase();
+    const isAllowedPlan = plan === 'PREMIUM' || plan === 'ENTERPRISE';
     const isAct = String(sub.status || '').toUpperCase() === 'ACTIVE';
     const notExpired = !sub.endDate || new Date(sub.endDate).getTime() >= Date.now() - 86400_000;
-    return isEnt && isAct && notExpired;
+    return isAllowedPlan && isAct && notExpired;
 }
 
 export function parseOnlineOrderNotes(notes?: string | null): OnlineOrderMeta | null {
@@ -228,8 +229,8 @@ export class StoreService {
         if (!isEnterpriseActive(business)) {
             return {
                 status: 403,
-                message: 'La tienda online es exclusiva para negocios con plan ENTERPRISE activo.',
-                data: { businessName: business.name, planRequired: 'ENTERPRISE' },
+                message: 'La tienda online es exclusiva para negocios con Plan Premium activo.',
+                data: { businessName: business.name, planRequired: 'PREMIUM' },
             };
         }
 
