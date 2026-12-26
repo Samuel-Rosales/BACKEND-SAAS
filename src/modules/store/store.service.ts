@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { prisma } from '@/configs';
 import { Conditions, OrderStatus, SaleType } from '@prisma/client';
+import { Decimal } from '@prisma/client/runtime/client';
 import { resolveBusinessExchangeRate } from '@/utils/resolve-exchange-rate';
 import { SaleService } from '@/modules/sales/sale/sale.service';
 
@@ -782,7 +783,14 @@ export class StoreService {
                 include: {
                     items: {
                         include: {
-                            product: { select: { id: true, name: true } },
+                            product: {
+                                select: {
+                                    id: true,
+                                    name: true,
+                                    salePrice: true,
+                                    tax: { select: { rate: true } },
+                                },
+                            },
                         },
                     },
                 },
@@ -876,26 +884,51 @@ export class StoreService {
             return bestDepot;
         };
 
-        const resolvedItems = order.items.map((it) => {
+        // Calcular subtotal, IVA y total EXACTAMENTE igual que SaleService.create (strict Decimal mode)
+        const ticketConfig = (business as any)?.ticketConfig;
+        const isTaxDisabledInBusiness =
+            ticketConfig?.showTaxDetails === false ||
+            ticketConfig?.ticketDesign?.showTaxDetails === false;
+        const applyTaxes = !isTaxDisabledInBusiness;
+
+        let calcSubTotal = new Decimal(0);
+        let calcTaxAmount = new Decimal(0);
+
+        const resolvedItems = order.items.map((it: any) => {
             const qty = Number(it.quantity);
             const itemDepotId = resolveDepotForItem(it.productId, qty);
+            // SaleService usa el precio real del producto en catálogo (product.salePrice)
+            const unitPrice = new Decimal(it.product?.salePrice ?? it.salePrice ?? 0);
+            const lineGross = unitPrice.mul(qty);
+            let lineTax = new Decimal(0);
+            if (applyTaxes) {
+                let taxRate = it.product?.tax?.rate ? new Decimal(it.product.tax.rate) : new Decimal(0);
+                if (taxRate.gte(1)) taxRate = taxRate.div(100);
+                if (taxRate.gt(0)) {
+                    lineTax = lineGross.mul(taxRate).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+                }
+            }
+            calcSubTotal = calcSubTotal.add(lineGross);
+            calcTaxAmount = calcTaxAmount.add(lineTax);
+
             return {
                 productId: it.productId,
                 quantity: qty,
-                price: Number(it.salePrice),
+                price: Number(unitPrice.toFixed(2)),
                 depotId: itemDepotId,
             };
         });
+        const calcTotal = calcSubTotal.add(calcTaxAmount);
         const defaultDepotId = resolvedItems[0]?.depotId || depots[0].id;
 
         const currentRate = Number(rateRecord.rate || 0);
-        const totalUsd = Number(order.totalAmount || 0);
-        let paymentAmount = Number(totalUsd.toFixed(2));
+        const totalUsd = Number(calcTotal.toFixed(2));
+        let paymentAmount = totalUsd;
         if (paymentMethod.currency === 'VES') {
-            paymentAmount = Number((totalUsd * currentRate).toFixed(2));
+            paymentAmount = Number(calcTotal.mul(currentRate).toFixed(2));
         } else if (paymentMethod.currency === 'COP') {
             const copRate = Number((business as any).copExchangeRate || 4000);
-            paymentAmount = Number((totalUsd * (copRate > 0 ? copRate : 4000)).toFixed(2));
+            paymentAmount = Number(calcTotal.mul(copRate > 0 ? copRate : 4000).toFixed(2));
         }
 
         const saleResult = await saleService.create(businessId, memberId, {
@@ -904,6 +937,10 @@ export class StoreService {
             type: SaleType.RETAIL,
             depotId: defaultDepotId,
             condition: Conditions.CASH,
+            subTotal: calcSubTotal.toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+            taxAmount: calcTaxAmount.toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+            totalAmount: calcTotal.toDecimalPlaces(2, Decimal.ROUND_HALF_UP),
+            showTaxDetails: applyTaxes,
             items: resolvedItems,
             payments: [
                 {
