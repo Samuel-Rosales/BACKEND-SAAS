@@ -733,6 +733,13 @@ export class StoreService {
         if (order.status === OrderStatus.DELIVERED) {
             return { status: 409, message: 'Este pedido ya fue marcado como entregado.', data: null };
         }
+        if (!meta.invoiced) {
+            return {
+                status: 409,
+                message: 'Este pedido aún no ha sido facturado por la tienda. Debe facturarse antes de confirmar la entrega.',
+                data: null,
+            };
+        }
         if (!meta.deliveryCode || meta.deliveryCode !== code) {
             return { status: 400, message: 'Código incorrecto. Pídele al cliente el código de 4 dígitos de su seguimiento.', data: null };
         }
@@ -1203,7 +1210,7 @@ export class StoreService {
                     : 'PENDIENTE de verificación';
 
             const trackingPath = meta?.trackingToken ? `/tienda/seguimiento/${meta.trackingToken}` : null;
-            const deliveryPath = meta?.deliveryToken ? `/tienda/delivery/${meta.deliveryToken}` : null;
+            const deliveryPath = meta?.invoiced && meta?.deliveryToken ? `/tienda/delivery/${meta.deliveryToken}` : null;
             const trackingLine = trackingPath ? `\n\nSigue el estado de tu pedido aquí:\n${baseOrigin}${trackingPath}` : '';
 
             const waMsg =
@@ -1285,6 +1292,13 @@ export class StoreService {
         }
 
         const meta = parseOnlineOrderNotes(order.notes);
+        if ((status === OrderStatus.READY || status === OrderStatus.DELIVERED) && !meta?.invoiced) {
+            return {
+                status: 400,
+                message: 'Debes aprobar y facturar el pedido primero antes de despacharlo o marcarlo como entregado.',
+                data: null,
+            };
+        }
         let nextNotes = order.notes;
         let trackingPath: string | null = null;
         let deliveryPath: string | null = null;
