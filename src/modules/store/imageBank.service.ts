@@ -35,11 +35,25 @@ function normalizeName(raw: string): string {
         .trim();
 }
 
+const ALLOWED_IMAGE_HOSTS = [
+    'res.cloudinary.com',
+    'images.openfoodfacts.org',
+    'static.openfoodfacts.org',
+    'openfoodfacts.org',
+];
+
 function isSafeHttpsImageUrl(url: unknown): url is string {
     if (typeof url !== 'string') return false;
     const trimmed = url.trim();
     if (!trimmed.startsWith('https://') || trimmed.length > 1000) return false;
-    return true;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'https:') return false;
+        const host = parsed.hostname.toLowerCase();
+        return ALLOWED_IMAGE_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+    } catch {
+        return false;
+    }
 }
 
 function isNumericBarcode(val: string): boolean {
@@ -273,7 +287,7 @@ export class ImageBankService {
             }
         }
 
-        // Buscar coincidencias exactas por nombre normalizado en otros negocios (muestra ligera)
+        // Buscar coincidencias exactas por nombre normalizado en otros negocios (orden determinístico)
         const sharedWithImages = await prisma.product.findMany({
             where: {
                 businessId: { not: businessId },
@@ -284,7 +298,8 @@ export class ImageBankService {
                 name: true,
                 imageUrl: true,
             },
-            take: 600,
+            orderBy: { updatedAt: 'desc' },
+            take: 400,
         });
         const byNormNameMap = new Map<string, { imageUrl: string; name: string }>();
         for (const sp of sharedWithImages) {
@@ -335,21 +350,24 @@ export class ImageBankService {
             }
         }
 
-        // Consultar OpenFoodFacts en paralelo para hasta 10 productos con código de barras real
-        const offSlice = offQueue.slice(0, 10);
+        // Consultar OpenFoodFacts en paralelo para hasta 6 productos con código de barras real (timeout 2.8s para rapidez)
+        const offSlice = offQueue.slice(0, 6);
         const offResults = await Promise.all(
             offSlice.map(async (p) => {
                 const bc = isNumericBarcode(String(p.sku || ''))
                     ? String(p.sku)
                     : String(p.secondaryCode || '');
-                const found = await lookupOpenFoodFactsByBarcode(bc);
-                if (!found) return null;
+                const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(bc.trim())}.json?fields=code,product_name,image_front_small_url,image_front_url`;
+                const data = await fetchJsonWithTimeout(url, 2800);
+                const prod = data?.product;
+                const imgUrl = prod?.image_front_small_url || prod?.image_front_url;
+                if (!isSafeHttpsImageUrl(imgUrl)) return null;
                 return {
                     productId: p.id,
                     productName: p.name,
                     sku: bc,
-                    suggestedImageUrl: found.imageUrl,
-                    matchedName: found.displayName,
+                    suggestedImageUrl: imgUrl,
+                    matchedName: String(prod?.product_name || bc).trim(),
                     source: 'OPEN_FOOD_FACTS' as const,
                     confidence: 'EXACT' as const,
                 };
@@ -388,24 +406,26 @@ export class ImageBankService {
             throw new ImageBankError('Las imágenes enviadas no tienen una URL https válida.', 400);
         }
 
-        let updatedCount = 0;
-        for (const item of safeItems) {
-            const whereClause: any = {
-                id: item.productId,
-                businessId,
-            };
-            if (!overwrite) {
-                whereClause.OR = [{ imageUrl: null }, { imageUrl: '' }];
-            }
-            const res = await prisma.product.updateMany({
-                where: whereClause,
-                data: {
-                    imageUrl: item.imageUrl,
-                    imagePublicId: null,
-                },
-            });
-            updatedCount += res.count;
-        }
+        // Ejecutar updates en lotes mediante $transaction (evita N+1 secuencial y siempre respeta tenant isolation)
+        const results = await prisma.$transaction(
+            safeItems.map((item) => {
+                const whereClause: any = {
+                    id: item.productId,
+                    businessId,
+                };
+                if (!overwrite) {
+                    whereClause.OR = [{ imageUrl: null }, { imageUrl: '' }];
+                }
+                return prisma.product.updateMany({
+                    where: whereClause,
+                    data: {
+                        imageUrl: item.imageUrl,
+                        ...(overwrite ? {} : { imagePublicId: null }),
+                    },
+                });
+            })
+        );
+        const updatedCount = results.reduce((acc, r) => acc + r.count, 0);
 
         return { updatedCount };
     }

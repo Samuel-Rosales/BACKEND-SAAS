@@ -198,8 +198,9 @@ export class StoreController {
         try {
             const { businessId } = req.user;
             if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
-            const { items, overwrite } = req.body || {};
-            const data = await ImageBankService.applyImages(Number(businessId), items, Boolean(overwrite));
+            const { items } = req.body || {};
+            // Forzar overwrite=false para nunca pisar fotos propias ni limpiar imagePublicId existente
+            const data = await ImageBankService.applyImages(Number(businessId), items, false);
             return res.status(200).json({
                 data,
                 message: `Se asignaron ${data.updatedCount} imagen(es) correctamente.`,
