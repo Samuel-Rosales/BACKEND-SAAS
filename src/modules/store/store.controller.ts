@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { StoreService } from './store.service';
-import { ImageBankService } from './imageBank.service';
+import { ImageSearchService } from './imageSearch.service';
 
 const service = new StoreService();
 
@@ -167,50 +167,17 @@ export class StoreController {
         }
     }
 
-    async searchImageBank(req: Request, res: Response) {
+    async searchInternetImages(req: Request, res: Response) {
         try {
             const q = String(req.query.q || '').trim();
-            const barcode = req.query.barcode ? String(req.query.barcode).trim() : undefined;
-            if (!q && !barcode) {
-                return res.status(200).json({ data: [], message: 'Escribe un nombre o código de barras para buscar' });
+            if (!q) {
+                return res.status(400).json({ message: 'Parámetro de búsqueda requerido.', data: [] });
             }
-            const data = await ImageBankService.search(q, barcode);
+            const data = await ImageSearchService.search(q);
             return res.status(200).json({ data, message: 'OK' });
         } catch (error) {
-            console.error('Error in StoreController.searchImageBank:', error);
-            return res.status(500).json({ message: 'Error al buscar en el banco de imágenes', data: [] });
-        }
-    }
-
-    async previewImageAutocomplete(req: Request, res: Response) {
-        try {
-            const { businessId } = req.user;
-            if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
-            const data = await ImageBankService.previewAutocomplete(Number(businessId));
-            return res.status(200).json({ data, message: 'OK' });
-        } catch (error) {
-            console.error('Error in StoreController.previewImageAutocomplete:', error);
-            return res.status(500).json({ message: 'Error al buscar coincidencias de imágenes', data: null });
-        }
-    }
-
-    async applyImageBank(req: Request, res: Response) {
-        try {
-            const { businessId } = req.user;
-            if (!businessId) return res.status(400).json({ message: 'Falta businessId', data: null });
-            const { items } = req.body || {};
-            // Forzar overwrite=false para nunca pisar fotos propias ni limpiar imagePublicId existente
-            const data = await ImageBankService.applyImages(Number(businessId), items, false);
-            return res.status(200).json({
-                data,
-                message: `Se asignaron ${data.updatedCount} imagen(es) correctamente.`,
-            });
-        } catch (error: any) {
-            console.error('Error in StoreController.applyImageBank:', error);
-            return res.status(error?.statusCode || 500).json({
-                message: error?.message || 'Error al aplicar imágenes del banco',
-                data: null,
-            });
+            console.error('Error in StoreController.searchInternetImages:', error);
+            return res.status(500).json({ message: 'Error al buscar imágenes en internet.', data: [] });
         }
     }
 }

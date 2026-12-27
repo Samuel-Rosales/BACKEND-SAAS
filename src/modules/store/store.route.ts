@@ -19,9 +19,7 @@ router.put('/config', authMiddleware, requireBusinessPermission('SALES_WRITE'), 
 router.get('/orders/pending-count', authMiddleware, requireBusinessPermission('SALES_READ'), controller.getPendingCount.bind(controller));
 router.get('/orders', authMiddleware, requireBusinessPermission('SALES_READ'), controller.listOrders.bind(controller));
 router.get('/reports', authMiddleware, requireBusinessPermission('SALES_READ'), controller.getReports.bind(controller));
-router.get('/image-bank/search', authMiddleware, requireBusinessPermission('SALES_READ'), controller.searchImageBank.bind(controller));
-router.post('/image-bank/preview-autocomplete', authMiddleware, requireBusinessPermission('SALES_READ'), controller.previewImageAutocomplete.bind(controller));
-router.post('/image-bank/apply', authMiddleware, requireBusinessPermission('SALES_WRITE'), controller.applyImageBank.bind(controller));
+router.get('/image-search', authMiddleware, requireBusinessPermission('SALES_READ'), controller.searchInternetImages.bind(controller));
 router.patch('/orders/:orderId/status', authMiddleware, requireBusinessPermission('SALES_WRITE'), controller.updateOrderStatus.bind(controller));
 router.post('/orders/:orderId/invoice', authMiddleware, requireBusinessPermission('SALES_WRITE'), controller.invoiceOrder.bind(controller));
 
