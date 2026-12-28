@@ -1,3 +1,4 @@
+import { findConflictingBusinessBySlug } from '@/modules/store/store.service';
 import { prisma } from '@/configs';
 import { CreateBusinessInterface, UpdateBusinessInterface, UpdateExchangeConfigInterface } from './interfaces';
 import { PlanType, SubStatus, ExchangeRateStrategy } from '@prisma/client'; // Importamos Enums de Prisma
@@ -65,7 +66,17 @@ export class BusinessService {
           };
         }
 
-        // B. Crear el Negocio
+        // B. Validar nombre / enlace único de tienda (ninguna tienda puede repetirse)
+        const nameConflict = await findConflictingBusinessBySlug(data.name, undefined, tx);
+        if (nameConflict) {
+          return {
+            message: 'Ya existe una tienda registrada con ese nombre o enlace. Por favor elige un nombre distinto.',
+            status: 409,
+            data: null
+          };
+        }
+
+        // C. Crear el Negocio
         const trialPlan = await this.ensurePlanByCode(tx, PlanType.TRIAL);
         const newBusiness = await tx.business.create({
           data: {
@@ -349,6 +360,18 @@ export class BusinessService {
     try {
       const access = await this.verifyAccess(businessId, userId, { permission: 'BUSINESS_SETTINGS_EDIT' });
       if (access.status !== 200) return access;
+
+      // Validar nombre / enlace único si el usuario lo cambia
+      if (data.name && String(data.name).trim()) {
+        const nameConflict = await findConflictingBusinessBySlug(String(data.name), businessId);
+        if (nameConflict) {
+          return {
+            status: 409,
+            message: 'Ya existe otra tienda con ese nombre o enlace. Por favor elige un nombre distinto.',
+            data: null
+          };
+        }
+      }
 
       // Obtener logo actual antes de actualizar
       const currentBusiness = await prisma.business.findUnique({

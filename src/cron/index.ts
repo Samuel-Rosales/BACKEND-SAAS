@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { updateRateDaily } from './exchange-rate.cron'; 
 import { checkSubscriptionsDaily } from './subscription.cron';
+import { cleanupExpiredOnlineOrderProofs } from './online-proof-cleanup.cron';
 
 export const initCronJobs = () => {
     
@@ -23,8 +24,14 @@ export const initCronJobs = () => {
         checkSubscriptionsDaily();
     }, { timezone: timeZone });
 
+    // Tarea 3: Depuración de capturas de comprobantes online (> 60 días / 2 meses) a las 03:30 AM
+    cron.schedule('30 3 * * *', () => {
+        cleanupExpiredOnlineOrderProofs();
+    }, { timezone: timeZone });
+
     // Verificación inicial inmediata al arrancar el servidor
     checkSubscriptionsDaily();
+    cleanupExpiredOnlineOrderProofs();
 
     //console.log('✅ Cron Jobs Inicializados correctamente');
 };
