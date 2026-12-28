@@ -24,6 +24,7 @@ const ROUTE_HINTS: Array<{ match: RegExp; hint: string; defaultDomain?: ToolDoma
     { match: /\/expenses/i, hint: 'El usuario está en Gastos Operativos.', defaultDomain: 'FINANCE' },
     { match: /\/cash-register/i, hint: 'El usuario está en Cajas Registradoras.', defaultDomain: 'FINANCE' },
     { match: /\/restaurant/i, hint: 'El usuario está en el módulo de Restaurante.', defaultDomain: 'RESTAURANT' },
+    { match: /\/online-orders/i, hint: 'El usuario está en el módulo de Tienda Online y Pedidos (Plan Premium).', defaultDomain: 'SALES' },
 ];
 
 export function routeAiIntent(params: {
@@ -51,7 +52,7 @@ export function routeAiIntent(params: {
         }
     }
 
-    const includeManual = /\b(como\s+(hago|hacer|se|registro|registrar|anulo|anular|pauso|pausar|creo|crear|ajusto|ajustar|cierro|cerrar|vendo|vender|aplico|aplicar)|donde\s+esta|paso\s+a\s+paso|tutorial|explicame|manual|ayuda)\b/i.test(raw);
+    const includeManual = /\b(como\s+(hago|hacer|se|registro|registrar|anulo|anular|pauso|pausar|creo|crear|ajusto|ajustar|cierro|cerrar|vendo|vender|aplico|aplicar|activo|activar|funciona|uso|usar|facturo|facturar|envio|enviar|busco|buscar|agrego|agregar)|donde\s+esta|paso\s+a\s+paso|tutorial|explicame|manual|ayuda|tienda\s+online|como\s+funciona\s+(el\s+)?delivery|link\s+de\s+seguimiento|plan\s+premium|plan\s+comercial|planes\s+de\s+(guardian|suscripcion)|modo\s+offline|sin\s+internet|foto\s+de\s+internet|sacar\s+foto|ver\s+historial\s+(de\s+cliente|completo))\b/i.test(raw);
 
     // Si hay imagen adjunta (comprobante de pago o factura), habilitar los dominios transaccionales relevantes
     if (params.hasImageAttachment) {

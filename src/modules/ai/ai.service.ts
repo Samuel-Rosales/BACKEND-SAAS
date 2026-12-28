@@ -145,7 +145,29 @@ RUTAS Y PROCEDIMIENTOS CLAVE DEL SISTEMA:
 9. ¿CÓMO AJUSTAR STOCK FORMALMENTE? (REGLA DE ORO: Kardex)
    - En Guardián el stock no se edita directo en Catálogo; siempre en Movimientos -> "+ Nuevo Movimiento" -> Ajuste de Inventario (ADJUSTMENT), o mediante el comando 'ejecutar_ajuste_movimiento_stock' del asistente con confirmación.
 10. ¿CÓMO EXPORTAR EL REPORTE DE MOVIMIENTOS A EXCEL O PDF?
-   - Ruta: Reportes -> Reporte de Movimientos, o pidiéndolo aquí mismo al asistente ('generar_exportacion_movimientos').`;
+   - Ruta: Reportes -> Reporte de Movimientos, o pidiéndolo aquí mismo al asistente ('generar_exportacion_movimientos').
+11. ¿CÓMO ACTIVAR Y USAR LA TIENDA ONLINE? (Plan Premium $25/mes)
+   - Requisito: Plan Premium ($25/mes, el más popular). También compatible con negocios legacy Enterprise activos.
+   - Ruta: Menú lateral izquierdo -> Tienda Online y Pedidos (incluye contador de pedidos pendientes por facturar).
+   - Enlace público único por negocio: https://guardian.com.ve/tienda/[slug] (personalizable, sin nombres duplicados entre tiendas).
+   - Personalización automática: toma los colores del logotipo del negocio y genera un banner automático según el rubro (1280x360), además de horario e Instagram.
+   - Flujo del comprador: ve el catálogo con paginación de 10 artículos en $ y Bs. (tasa BCV), elige Retiro en tienda o Delivery (con dirección exacta, punto de referencia y ubicación GPS en mapa), paga (ej. Pago Móvil en Bs.) y sube obligatoriamente el capture del comprobante. Recibe un link de seguimiento en vivo: /tienda/seguimiento/[token].
+   - Flujo del comerciante: al llegar el pedido, verifica el capture y pulsa "Aprobar y Facturar". Esto crea la factura usando la tasa de cambio y precio vigentes del sistema (avisando en la nota si la tasa actual difiere de la registrada al momento del pedido), descuenta inventario y suma el pago directo a la caja abierta sin salir del módulo. Además permite enviar la factura digital por WhatsApp.
+   - Delivery seguro con código de 4 dígitos: el enlace de repartidor (/tienda/delivery/[token]) solo se habilita DESPUÉS de facturar el pedido. El comprador le dicta el código de 4 dígitos al repartidor para confirmar la entrega.
+   - Buscador, paginación y reportes: la pestaña Reportes muestra ventas online, conversión, métodos de pago y exportación a CSV.
+12. ¿CUÁLES SON LOS PLANES DISPONIBLES DE GUARDIÁN?
+   - Plan Comercial: $15/mes (POS, inventario, cajas, créditos y reportes esenciales).
+   - Plan Premium: $25/mes — MÁS POPULAR (todo lo del Comercial + Tienda Online completa, Delivery con código, Reportes Online y Restaurante).
+   - Nota: El período Demo es aparte; no ofrecer el antiguo plan Enterprise.
+13. ¿CÓMO AGREGAR FOTOS DE INTERNET A UN PRODUCTO?
+   - Ruta: Inventario -> Catálogo de Productos -> Nuevo Producto o Editar -> botón "Sacar foto de internet".
+   - Permite buscar fotos reales (ej. "harina pan", "aceite vatel") y guardar el enlace directo HTTPS en el producto sin consumir almacenamiento extra.
+14. ¿CÓMO FUNCIONA EL MODO OFFLINE (VENTAS SIN INTERNET)?
+   - Si se corta el internet, el POS sigue operando con el catálogo guardado en caché local (IndexedDB). Muestra 40 artículos visibles para mantener rapidez en equipos de bajos recursos, mientras el buscador y el escáner acceden a todo el catálogo.
+   - Al volver la conexión, sincroniza automáticamente las ventas pendientes desde el panel de ventas por sincronizar sin duplicar facturas.
+15. ¿CÓMO VER EL HISTORIAL COMPLETO DE UN CLIENTE?
+   - Ruta: Créditos por Cobrar -> botón "Ver historial" (o Clientes -> Ver historial).
+   - Muestra todas las facturas pagadas, a crédito, abonos registrados y anulaciones atómicas del cliente.`;
 
 const WRITE_CONFIRM_REQUIRED_TOOLS = new Set<string>([
     'ejecutar_abonar_a_cliente',
