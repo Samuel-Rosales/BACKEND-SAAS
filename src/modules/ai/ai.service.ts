@@ -13,6 +13,7 @@ import { routeAiIntent } from './ai.router';
 import { AiMemoryService, PersistedAiMessage } from './ai.memory.service';
 import { AiTtsService } from './ai.tts.service';
 import {
+    AI_TUTORIALS_CATALOG,
     TUTORIALS_SYSTEM_PROMPT_BLOCK,
     buildTutorialNavigateAction,
     getTutorialById,
@@ -479,9 +480,9 @@ REGLAS ESTRICTAS DE OPERACIONES TRANSACCIONALES (CERO AZAR):
 
         if (/^(?:ver\s+)?(?:videos?\s+)?tutoriales$|academia\s+de\s+tutoriales|donde\s+estan\s+los\s+tutoriales/i.test(cleanCmd)) {
             return {
-                text: `🎓 **Academia de Tutoriales Guardián (36 Videos Paso a Paso)**\n\nTenemos guías en video organizadas por módulo: Primeros Pasos, Configuración e Impresión, Inventario y Depósitos, Caja y Ventas POS, Clientes/Créditos, Compras/Gastos y Reportes.\n\nHaz clic abajo para abrir la Academia o dime qué módulo quieres aprender (por ejemplo: *"¿Cómo configuro tickets e impresora fiscal?"* o *"¿Cómo vender por bulto?"*).`,
+                text: `🎓 **Academia de Tutoriales Guardián (${AI_TUTORIALS_CATALOG.length} Videos Paso a Paso)**\n\nTenemos guías en video organizadas por módulo: Primeros Pasos, Configuración e Impresión, Inventario y Depósitos, Caja y Ventas POS, Clientes/Créditos, Compras/Gastos y Reportes.\n\nHaz clic abajo para abrir la Academia o dime qué módulo quieres aprender (por ejemplo: *"¿Cómo configuro tickets e impresora fiscal?"* o *"¿Cómo vender por bulto?"*).`,
                 actions: [
-                    { type: 'NAVIGATE', label: '🎓 Abrir Academia de Tutoriales (36 Videos)', url: '/tutorials' },
+                    { type: 'NAVIGATE', label: `🎓 Abrir Academia de Tutoriales (${AI_TUTORIALS_CATALOG.length} Videos)`, url: '/tutorials' },
                     buildTutorialNavigateAction(getTutorialById(4)!),
                 ],
                 subagent: AI_SUBAGENTS.OPERATIVE_TUTOR,
