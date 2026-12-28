@@ -287,6 +287,10 @@ export function buildTutorialNavigateAction(tutorial: AiTutorialEntry): AiChatAc
 export function isTutorialOrHowToQuestion(text: string): boolean {
     const norm = normalizeText(text);
     if (!norm) return false;
+    // Evitar falsos positivos en temas nuevos sin video propio o consultas operativas con imagen adjunta
+    if (/\b(tienda online|plan premium|plan comercial|planes de|sacar foto|foto de internet|codigo de 4 digitos|delivery gps|link de seguimiento)\b/.test(norm)) {
+        return false;
+    }
     return /\b(como|donde|tutorial|tutoriales|video|videos|academia|guia|paso a paso|explica|explicame|ensename|ayuda|configurar|crear|registrar|abrir|cerrar|imprimir|anular|pausar|importar|etiqueta|escaner|fiscal|cashea|comision|deposito|traslado|ajuste|suscripcion|permiso|rol)\b/.test(
         norm,
     );
@@ -330,5 +334,6 @@ export function matchTutorialVideos(query: string, limit: number = 2): AiTutoria
 
 export const TUTORIALS_SYSTEM_PROMPT_BLOCK = `
 CATÁLOGO OFICIAL DE VIDEOS TUTORIALES DE GUARDIÁN (ACADEMIA DE TUTORIALES - 36 VIDEOS):
-Siempre que el usuario pregunte "cómo se hace", "dónde está", "cómo configuro", "cómo funciona" o pida un tutorial/ayuda operativa sobre cualquier módulo de Guardián, DEBES invocar la herramienta 'recomendar_video_tutorial' (pasando el videoId más exacto de esta lista o el tema) y mencionar el número y título del video recomendado en tu respuesta para que reciba el botón directo al reproductor:
+Siempre que el usuario pregunte "cómo se hace", "dónde está", "cómo configuro", "cómo funciona" o pida un tutorial/ayuda operativa sobre un módulo QUE TENGA un video exacto en esta lista, DEBES invocar la herramienta 'recomendar_video_tutorial' (pasando el videoId exacto) y mencionar el número y título del video recomendado.
+IMPORTANTE: NO invoques 'recomendar_video_tutorial' ni fuerces videos ajenos para funciones que aún NO tienen video en el catálogo (ej. Tienda Online, Delivery con código de 4 dígitos, Planes Comercial $15 / Premium $25 o Sacar foto de internet); en esos casos responde directamente usando el manual operativo.
 ${AI_TUTORIALS_CATALOG.map((t) => `- Video #${t.id}: ${t.title} — ${t.description}`).join('\n')}`;
