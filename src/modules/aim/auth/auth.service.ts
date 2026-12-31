@@ -1,7 +1,7 @@
 import { prisma } from '@/configs';
 import { AuthInterface } from './interface/auth.interface';
 import bcrypt from 'bcryptjs';
-import { generateToken, decodeTokenUnsafe } from '@/utils/jwt.util';
+import { generateToken, verifyToken } from '@/utils/jwt.util';
 
 export class AuthService {
 
@@ -121,16 +121,20 @@ export class AuthService {
 
     async refreshToken(token: string) {
         try {
-            const decoded: any = decodeTokenUnsafe(token);
-            if (!decoded || !decoded.id) {
+            const decoded = verifyToken(token);
+            const userId = Number(decoded?.id);
+            if (!decoded || !Number.isInteger(userId) || userId <= 0) {
                 return {
                     status: 401,
-                    message: 'Token inválido',
+                    message: 'Token inválido o expirado',
                     data: null
                 };
             }
 
-            const user = await prisma.user.findUnique({ where: { id: decoded.id } });
+            const user = await prisma.user.findUnique({
+                where: { id: userId },
+                select: { id: true, ci: true }
+            });
             if (!user) {
                 return {
                     status: 401,

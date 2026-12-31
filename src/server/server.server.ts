@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
 import morgan from 'morgan';
 import { stream, connectDB } from '../configs';
 
@@ -131,11 +132,63 @@ export class Server {
         this.routes();
     }
 
+    private isAllowedOrigin(origin?: string): boolean {
+        if (!origin) return true; // Mobile apps (Capacitor), server-to-server, healthchecks
+        const normalized = origin.trim().toLowerCase().replace(/\/+$/, '');
+
+        const extraOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+            .split(',')
+            .map((o) => o.trim().toLowerCase().replace(/\/+$/, ''))
+            .filter(Boolean);
+        if (extraOrigins.includes(normalized)) return true;
+
+        if (
+            normalized === 'capacitor://localhost' ||
+            normalized === 'ionic://localhost'
+        ) {
+            return true;
+        }
+
+        try {
+            const parsed = new URL(normalized);
+            const host = parsed.hostname;
+            const proto = parsed.protocol;
+            if (
+                proto === 'https:' &&
+                (host === 'guardian.com.ve' || host.endsWith('.guardian.com.ve'))
+            ) {
+                return true;
+            }
+            if (
+                (proto === 'http:' || proto === 'https:') &&
+                (host === 'localhost' || host === '127.0.0.1')
+            ) {
+                return true;
+            }
+        } catch {
+            return false;
+        }
+
+        return false;
+    }
+
     private middlewares() {
-        // CORS: the frontend runs on a different origin (Astro dev server).
-        // Avoid the invalid combination of `origin: "*"` with `credentials: true`.
+        // Confianza en el primer proxy (Railway) para obtener IP real en rate limiting
+        this.app.set('trust proxy', 1);
+
+        // Cabeceras HTTP de seguridad (CORP cross-origin para no bloquear assets/PDFs)
+        this.app.use(helmet({
+            crossOriginResourcePolicy: { policy: 'cross-origin' },
+        }));
+
+        // CORS restringido a dominios de Guardián, app móvil y entorno local
         this.app.use(cors({
-            origin: true, // reflect the request origin
+            origin: (origin, callback) => {
+                if (this.isAllowedOrigin(origin)) {
+                    return callback(null, true);
+                }
+                return callback(null, false);
+            },
             methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
             allowedHeaders: ['Content-Type', 'Authorization', 'x-business-id'],
             credentials: false,
@@ -223,7 +276,7 @@ export class Server {
 
         this.app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
             if (err) {
-                const status = err.status || 500;
+                const status = err.status || err.statusCode || 500;
                 console.error('[SERVER ERROR]:', err);
                 if (status >= 500) {
                     void adminNotificationService.notifyServerError({
@@ -237,7 +290,9 @@ export class Server {
                 }
                 return res.status(status).json({
                     ok: false,
-                    message: err.message || 'Error interno del servidor'
+                    message: status >= 500
+                        ? 'Error interno del servidor'
+                        : (err.message || 'Solicitud inválida')
                 });
             }
             next();

@@ -143,17 +143,37 @@ export class UserService {
 
     async update(id: number, data: UpdateUserInterface) {
         try {
-            if (data.password) {
+            // Allowlist estricta: jamás pasar req.body crudo a Prisma (evita mass assignment de isSuperAdmin, etc.)
+            const safeData: { name?: string; ci?: string; password?: string } = {};
+
+            if (typeof data.name === 'string' && data.name.trim().length > 0) {
+                safeData.name = data.name.trim();
+            }
+
+            if (typeof data.ci === 'string' && data.ci.trim().length > 0) {
+                safeData.ci = data.ci.trim();
+            }
+
+            if (typeof data.password === 'string' && data.password.length > 0) {
                 const salt = await bcrypt.genSalt(10);
-                data.password = await bcrypt.hash(data.password, salt);
+                safeData.password = await bcrypt.hash(data.password, salt);
+            }
+
+            if (Object.keys(safeData).length === 0) {
+                return {
+                    message: 'No se enviaron campos válidos para actualizar.',
+                    status: 400,
+                    data: null
+                };
             }
     
             const user = await prisma.user.update({
                 where: { id },
-                data: data,
+                data: safeData,
                 select: { 
                     id: true, 
-                    name: true, 
+                    name: true,
+                    ci: true,
                     contacts: true,
                 }
             });

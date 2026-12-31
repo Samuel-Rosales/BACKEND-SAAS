@@ -1,8 +1,8 @@
 import { prisma } from '@/configs';
-import { PlanType, SubStatus, SubscriptionPaymentStatus } from '@prisma/client';
+import { ExchangeRateStrategy, PlanType, SubStatus, SubscriptionPaymentStatus } from '@prisma/client';
 import { addMonths } from 'date-fns';
 import { CreateSubscriptionPaymentInterface } from './interfaces';
-import { tesoroPagosService } from './tesoro-pagos.service';
+import { normalizeVesReference, tesoroPagosService } from './tesoro-pagos.service';
 import { adminNotificationService } from '@/modules/admin/notifications/admin-notification.service';
 
 export class SubscriptionPaymentService {
@@ -38,6 +38,38 @@ export class SubscriptionPaymentService {
     const upper = String(code).toUpperCase();
     const allowed = Object.values(PlanType);
     return allowed.includes(upper as PlanType) ? (upper as PlanType) : null;
+  }
+
+  private async findApprovedDuplicateReference(
+    tx: any,
+    currency: string,
+    normalizedRef: string,
+    canonicalVesRef: string | null,
+  ): Promise<boolean> {
+    if (currency === 'VES' && canonicalVesRef) {
+      const rows = await tx.$queryRaw<Array<{ id: number }>>`
+        SELECT id
+        FROM "SubscriptionPayment"
+        WHERE status = 'APPROVED'::"SubscriptionPaymentStatus"
+          AND currency = 'VES'::"Currency"
+          AND (
+            reference = ${normalizedRef}
+            OR LPAD(RIGHT(regexp_replace(reference, '[^0-9]', '', 'g'), 6), 6, '0') = ${canonicalVesRef}
+          )
+        LIMIT 1
+      `;
+      return rows.length > 0;
+    }
+
+    const existing = await tx.subscriptionPayment.findFirst({
+      where: {
+        reference: normalizedRef,
+        currency: currency as any,
+        status: SubscriptionPaymentStatus.APPROVED,
+      },
+      select: { id: true },
+    });
+    return Boolean(existing);
   }
 
   async create(businessId: number, userId: number, data: CreateSubscriptionPaymentInterface) {
@@ -82,18 +114,120 @@ export class SubscriptionPaymentService {
         };
       }
 
+      // ─── Validación estricta del monto reportado ───
+      const reportedAmount = Number(data.amount);
+      if (!Number.isFinite(reportedAmount) || reportedAmount <= 0) {
+        return {
+          status: 400,
+          message: 'El monto reportado debe ser un número mayor a 0.',
+          data: null,
+        };
+      }
+
+      // ─── Normalización y validación anti-reuso de referencia aprobada ───
+      const normalizedRef = String(data.reference || '').trim();
+      const canonicalVesRef = data.currency === 'VES'
+        ? normalizeVesReference(normalizedRef)
+        : null;
+
+      if (data.currency === 'VES' && normalizedRef.length > 0 && !canonicalVesRef) {
+        return {
+          status: 400,
+          message: 'La referencia de Pago Móvil debe contener al menos 6 dígitos.',
+          data: null,
+        };
+      }
+
+      if (normalizedRef.length > 0) {
+        const isDuplicateRef = await this.findApprovedDuplicateReference(
+          prisma,
+          data.currency,
+          normalizedRef,
+          canonicalVesRef,
+        );
+        if (isDuplicateRef) {
+          return {
+            status: 409,
+            message: 'Esta referencia de pago ya fue aprobada anteriormente. Usa el comprobante del nuevo pago.',
+            data: null,
+          };
+        }
+      }
+
+      // ─── Validación de monto oficial en servidor (anti price-tampering) ───
+      const officialPriceRecord = await prisma.subscriptionPlanPrice.findFirst({
+        where: {
+          planId: resolvedPlan.planId,
+          months: data.monthsPurchased,
+          isActive: true,
+        },
+        select: { price: true },
+      });
+      const planInfo = await prisma.subscriptionPlan.findUnique({
+        where: { id: resolvedPlan.planId },
+        select: { priceMonthly: true, code: true },
+      });
+
+      const expectedUsd = officialPriceRecord && Number(officialPriceRecord.price) > 0
+        ? Number(officialPriceRecord.price)
+        : (planInfo && Number(planInfo.priceMonthly) > 0
+          ? Number(planInfo.priceMonthly) * data.monthsPurchased
+          : 0);
+
+      // Nunca auto-aprobar planes TRIAL o sin precio oficial positivo
+      let canAttemptAutoApprove = resolvedPlan.planType !== PlanType.TRIAL && expectedUsd > 0;
+      let amountValidationWarning = '';
+
+      if (data.currency === 'VES' && canAttemptAutoApprove) {
+        // Priorizar siempre tasa global oficial BCV de plataforma (evita manipulación por negocio o tasa paralela)
+        const globalRateRecord = await prisma.exchangeRate.findFirst({
+          where: {
+            businessId: null,
+            isActive: true,
+            source: ExchangeRateStrategy.API_BCV,
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { rate: true },
+        });
+        const authoritativeRate = Number(globalRateRecord?.rate || 0);
+
+        if (authoritativeRate > 0) {
+          const expectedVes = Number((expectedUsd * authoritativeRate).toFixed(2));
+          const minAcceptableVes = expectedVes * 0.97; // Tolerancia 3% por redondeo / variación intradía BCV
+          if (reportedAmount < minAcceptableVes) {
+            canAttemptAutoApprove = false;
+            amountValidationWarning = `El monto reportado (Bs. ${reportedAmount.toFixed(2)}) es inferior al precio oficial del plan (${resolvedPlan.planType}, ${data.monthsPurchased}m ≈ Bs. ${expectedVes.toFixed(2)}).`;
+            if (!data.forceUnderReview) {
+              return {
+                status: 400,
+                message: `${amountValidationWarning} Verifica el monto o envíalo a revisión manual.`,
+                data: {
+                  autoApproved: false,
+                  expectedAmountVes: expectedVes,
+                  canForceReview: true,
+                },
+              };
+            }
+          }
+        } else {
+          // Sin tasa global oficial BCV activa no auto-aprobar: enviar a revisión manual
+          canAttemptAutoApprove = false;
+          amountValidationWarning = 'No hay tasa oficial BCV global activa para verificar automáticamente el monto en Bs.';
+        }
+      }
+
       // ─── Validación automática con Banco del Tesoro si es VES (Pago Móvil) ───
       let autoApproved = false;
-      let bankMessage = '';
+      let bankMessage = amountValidationWarning;
       const now = new Date();
 
-      if (data.currency === 'VES' && data.reference) {
+      if (data.currency === 'VES' && normalizedRef && canAttemptAutoApprove) {
         try {
           const valResult = await tesoroPagosService.validatePayment({
-            amountBs: Number(data.amount),
+            amountBs: reportedAmount,
             originBank: data.originBank,
             originPhone: data.originPhone,
-            reference: data.reference,
+            reference: canonicalVesRef || normalizedRef,
           });
 
           bankMessage = valResult.message;
@@ -130,25 +264,78 @@ export class SubscriptionPaymentService {
             ? `Revisión manual (Banco: ${data.originBank || '—'} | Tel: ${data.originPhone || '—'})${bankMessage ? ` — ${bankMessage}` : ''}`.slice(0, 500)
             : undefined);
 
-      const payment = await prisma.subscriptionPayment.create({
-        data: {
-          businessId,
-          subscriptionId: subscription.id,
-          createdById: userId,
-          planType: resolvedPlan.planType,
-          planId: resolvedPlan.planId,
-          monthsPurchased: data.monthsPurchased,
-          amount: data.amount as any,
-          currency: data.currency,
-          reference: data.reference,
-          proofUrl: data.proofUrl,
-          reviewNote: reviewNote,
-          status: initialStatus,
-          reviewedAt: autoApproved ? now : undefined,
-          reviewedById: autoApproved ? userId : undefined,
-        },
-        include: {
-          subscription: {
+      // Transacción atómica con advisory lock para eliminar condiciones de carrera TOCTOU
+      const txResult = await prisma.$transaction(async (tx) => {
+        if (normalizedRef.length > 0) {
+          const lockKey = `subpay:${data.currency}:${canonicalVesRef || normalizedRef}`;
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+          const alreadyApproved = await this.findApprovedDuplicateReference(
+            tx,
+            data.currency,
+            normalizedRef,
+            canonicalVesRef,
+          );
+          if (alreadyApproved) {
+            return { duplicateConflict: true as const };
+          }
+        }
+
+        const storedReference = data.currency === 'VES' && canonicalVesRef
+          ? canonicalVesRef
+          : normalizedRef;
+
+        const createdPayment = await tx.subscriptionPayment.create({
+          data: {
+            businessId,
+            subscriptionId: subscription.id,
+            createdById: userId,
+            planType: resolvedPlan.planType,
+            planId: resolvedPlan.planId,
+            monthsPurchased: data.monthsPurchased,
+            amount: reportedAmount as any,
+            currency: data.currency,
+            reference: storedReference,
+            proofUrl: data.proofUrl,
+            reviewNote: reviewNote,
+            status: initialStatus,
+            reviewedAt: autoApproved ? now : undefined,
+            reviewedById: autoApproved ? userId : undefined,
+          },
+          include: {
+            subscription: {
+              select: {
+                id: true,
+                planId: true,
+                planType: true,
+                status: true,
+                startDate: true,
+                endDate: true,
+              },
+            },
+            plan: true,
+          },
+        });
+
+        let updatedSub = createdPayment.subscription;
+        let resolvedEndDate = updatedSub.endDate;
+
+        if (autoApproved) {
+          const baseDate =
+            updatedSub.endDate && new Date(updatedSub.endDate) > now
+              ? new Date(updatedSub.endDate)
+              : now;
+          resolvedEndDate = addMonths(baseDate, data.monthsPurchased);
+
+          updatedSub = await tx.subscription.update({
+            where: { id: subscription.id },
+            data: {
+              status: SubStatus.ACTIVE,
+              planId: resolvedPlan.planId,
+              planType: resolvedPlan.planType,
+              endDate: resolvedEndDate,
+              lastPaymentRef: createdPayment.reference,
+            },
             select: {
               id: true,
               planId: true,
@@ -157,40 +344,26 @@ export class SubscriptionPaymentService {
               startDate: true,
               endDate: true,
             },
-          },
-          plan: true,
-        },
+          });
+        }
+
+        return {
+          duplicateConflict: false as const,
+          payment: createdPayment,
+          updatedSubscription: updatedSub,
+          newEndDate: resolvedEndDate,
+        };
       });
 
-      let updatedSubscription = payment.subscription;
-      let newEndDate = subscription.endDate;
-
-      if (autoApproved) {
-        const baseDate =
-          subscription.endDate && new Date(subscription.endDate) > now
-            ? new Date(subscription.endDate)
-            : now;
-        newEndDate = addMonths(baseDate, data.monthsPurchased);
-
-        updatedSubscription = await prisma.subscription.update({
-          where: { id: subscription.id },
-          data: {
-            status: SubStatus.ACTIVE,
-            planId: resolvedPlan.planId,
-            planType: resolvedPlan.planType,
-            endDate: newEndDate,
-            lastPaymentRef: payment.reference,
-          },
-          select: {
-            id: true,
-            planId: true,
-            planType: true,
-            status: true,
-            startDate: true,
-            endDate: true,
-          },
-        });
+      if (txResult.duplicateConflict) {
+        return {
+          status: 409,
+          message: 'Esta referencia de pago ya fue aprobada anteriormente. Usa el comprobante del nuevo pago.',
+          data: null,
+        };
       }
+
+      const { payment, updatedSubscription, newEndDate } = txResult;
 
       const deliveryNote = {
         number: `NE-SUB-${String(payment.id).padStart(6, '0')}`,

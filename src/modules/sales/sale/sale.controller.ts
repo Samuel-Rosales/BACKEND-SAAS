@@ -25,7 +25,12 @@ export class SaleController {
                 });
             }
             
-            const {data, message, status} = await service.create(businessId, membershipId, req.body);
+            const {data, message, status} = await service.create(
+                businessId,
+                membershipId,
+                req.body,
+                Boolean(req.user?.isSuperAdmin)
+            );
 
             return res.status(status).json({
                 data,

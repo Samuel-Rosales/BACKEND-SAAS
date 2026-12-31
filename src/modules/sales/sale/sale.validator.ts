@@ -98,6 +98,11 @@ body('installments')
       .isFloat({ min: 0.000001 }).withMessage('Cantidad inválida')
       .toFloat(),
 
+    body('discount')
+      .optional()
+      .isFloat({ min: 0 }).withMessage('El descuento no puede ser negativo')
+      .toFloat(),
+
     // NOTA: unitPrice y subTotal son opcionales en el DTO de entrada 
     // porque el Backend DEBE recalcularlos para evitar fraudes.
     // Si los pides, es solo referencial.
