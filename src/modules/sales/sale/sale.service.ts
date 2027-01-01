@@ -44,7 +44,7 @@ export class SaleService {
     // =================================================================
     // MÉTODO PRINCIPAL: CREAR VENTA
     // =================================================================
-    async create(businessId: number, memberId: number, data: CreateSaleInterface) {
+    async create(businessId: number, memberId: number, data: CreateSaleInterface, callerIsSuperAdmin = false) {
         try {
             // =================================================================
             // FASE 0: AUTORIDAD DE TASA (ANTI-SORPRESAS)
@@ -119,7 +119,13 @@ export class SaleService {
 
             const [client, cashierMember, sellerMember, business] = await Promise.all([
                 prisma.client.findFirst({ where: { id: data.clientId, businessId } }),
-                prisma.businessMember.findFirst({ where: { id: memberId, businessId } }),
+                prisma.businessMember.findFirst({
+                    where: { id: memberId, businessId },
+                    include: {
+                        role: { select: { id: true, code: true } },
+                        user: { select: { isSuperAdmin: true } },
+                    },
+                }),
                 prisma.businessMember.findFirst({ where: { id: targetSellerMemberId, businessId } }),
                 prisma.business.findUnique({ where: { id: businessId } })
             ]);
@@ -185,7 +191,7 @@ export class SaleService {
                 include: {
                     tax: true, // Vital para calcular IVA
                     components: { include: { child: true } }, // Para Recetas
-                    presentations: true // Para convertir Cajas -> Unidades
+                    presentations: { where: { isActive: true } } // Solo presentaciones activas
                 }
             });
 
@@ -196,6 +202,95 @@ export class SaleService {
             // =================================================================
             // FASE 2: CÁLCULOS FINANCIEROS (PRECIOS, IVA, DESCUENTOS)
             // =================================================================
+
+            // Validar si hay sobreescritura de precio en productos regulares de catálogo (no SYS-VARIOS ni presentaciones)
+            const UNIT_PRICE_EPSILON = new Decimal('0.005');
+            const isCallerSuperAdmin = callerIsSuperAdmin || Boolean(cashierMember.user?.isSuperAdmin);
+            let cachedCanOverridePrice: boolean | null = null;
+            const checkCanOverridePrice = async (): Promise<boolean> => {
+                if (cachedCanOverridePrice !== null) return cachedCanOverridePrice;
+                cachedCanOverridePrice = await canAccessBusinessPermission(
+                    cashierMember.role?.code || '',
+                    ['PRODUCTS_WRITE', 'BUSINESS_SETTINGS_EDIT'],
+                    isCallerSuperAdmin,
+                    {
+                        businessId,
+                        roleId: cashierMember.role?.id,
+                        memberId: cashierMember.id,
+                    }
+                );
+                return cachedCanOverridePrice;
+            };
+
+            const overridingItems = data.items.filter((item) => {
+                const product = products.find((p) => p.id === item.productId);
+                if (!product || product.sku === 'SYS-VARIOS' || item.productPresentationId) return false;
+                if (item.price === undefined || item.price === null) return false;
+                const requestedPrice = new Decimal(item.price);
+                return requestedPrice.sub(new Decimal(product.salePrice)).abs().gt(UNIT_PRICE_EPSILON);
+            });
+
+            if (overridingItems.length > 0) {
+                const canOverridePrice = await checkCanOverridePrice();
+                if (!canOverridePrice) {
+                    // Permitir precios congelados que coincidan exactamente con una cotización u orden del mismo negocio
+                    const allowedFromSource = new Map<number, Decimal[]>();
+
+                    if (data.quotationId && Number(data.quotationId) > 0) {
+                        const quotationItems = await prisma.quotationItem.findMany({
+                            where: {
+                                quotationId: Number(data.quotationId),
+                                quotation: {
+                                    businessId,
+                                    deletedAt: null,
+                                    status: { in: [QuotationStatus.PENDING, QuotationStatus.APPROVED] },
+                                },
+                            },
+                            select: { productId: true, unitPrice: true },
+                        });
+                        for (const qi of quotationItems) {
+                            const list = allowedFromSource.get(qi.productId) || [];
+                            list.push(new Decimal(qi.unitPrice));
+                            allowedFromSource.set(qi.productId, list);
+                        }
+                    }
+
+                    if (Array.isArray(data.orderIds) && data.orderIds.length > 0) {
+                        const validOrderIds = data.orderIds.map(Number).filter((id) => Number.isInteger(id) && id > 0);
+                        if (validOrderIds.length > 0) {
+                            const orderItems = await prisma.orderItem.findMany({
+                                where: {
+                                    orderId: { in: validOrderIds },
+                                    order: {
+                                        businessId,
+                                        isPaid: false,
+                                        status: { not: 'CANCELLED' },
+                                    },
+                                },
+                                select: { productId: true, salePrice: true },
+                            });
+                            for (const oi of orderItems) {
+                                const list = allowedFromSource.get(oi.productId) || [];
+                                list.push(new Decimal(oi.salePrice));
+                                allowedFromSource.set(oi.productId, list);
+                            }
+                        }
+                    }
+
+                    const unauthorizedOverride = overridingItems.some((item) => {
+                        const reqPrice = new Decimal(item.price!);
+                        const sourcePrices = allowedFromSource.get(item.productId) || [];
+                        return !sourcePrices.some((sp) => reqPrice.sub(sp).abs().lte(UNIT_PRICE_EPSILON));
+                    });
+
+                    if (unauthorizedOverride) {
+                        throw new BusinessError(
+                            'El precio enviado no coincide con el precio oficial del producto y no tienes permiso para modificar precios.',
+                            403
+                        );
+                    }
+                }
+            }
 
             // 1. Pre-cálculo para determinar el Subtotal Bruto (Antes de descuentos)
             // Necesitamos esto para saber el "peso" de cada producto en la venta total
@@ -269,6 +364,17 @@ export class SaleService {
                     `El descuento no puede ser mayor al subtotal ($${rawSubTotal.toFixed(2)})`,
                     400
                 );
+            }
+
+            // Evitar bypass de precio mediante descuentos altos (> 50%) sin permiso de edición de precios/configuración
+            if (rawSubTotal.gt(0) && discountAmount.gt(rawSubTotal.mul(new Decimal('0.5')))) {
+                const canApplyHighDiscount = await checkCanOverridePrice();
+                if (!canApplyHighDiscount) {
+                    throw new BusinessError(
+                        'No tienes permiso para aplicar un descuento superior al 50% del subtotal.',
+                        403
+                    );
+                }
             }
 
             let finalSubTotal = new Decimal(0);

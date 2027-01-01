@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { StoreController } from './store.controller';
 import { authMiddleware } from '@/middlewares/auth.middleware';
-import { requireBusinessPermission } from '@/middlewares';
+import { requireBusinessPermission, publicOrderRateLimiter } from '@/middlewares';
 
 const router = Router();
 const controller = new StoreController();
@@ -11,7 +11,7 @@ router.get('/public/track/:token', controller.trackPublicOrder.bind(controller))
 router.get('/public/delivery/:token', controller.getPublicDelivery.bind(controller));
 router.post('/public/delivery/:token/confirm', controller.confirmPublicDelivery.bind(controller));
 router.get('/public/:slug', controller.getPublicStorefront.bind(controller));
-router.post('/public/:slug/order', controller.createPublicOrder.bind(controller));
+router.post('/public/:slug/order', publicOrderRateLimiter, controller.createPublicOrder.bind(controller));
 
 // Rutas PRIVADAS (comerciante autenticado con permisos de ventas)
 router.get('/config', authMiddleware, requireBusinessPermission('SALES_READ'), controller.getConfig.bind(controller));

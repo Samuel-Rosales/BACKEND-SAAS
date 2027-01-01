@@ -44,6 +44,11 @@ export class UserValidator {
 
         body('name').optional().trim().isString().isLength({ min: 3 }),
 
+        body('password')
+            .optional()
+            .isString()
+            .isLength({ min: 6 }).withMessage('La contraseña debe tener al menos 6 caracteres'),
+
         body('ci')
             .optional()
             .trim()

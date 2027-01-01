@@ -14,6 +14,12 @@ export interface TesoroValidateParams {
   reference: string;
 }
 
+export const normalizeVesReference = (reference: string): string | null => {
+  const digits = String(reference || '').replace(/[^\d]/g, '');
+  if (digits.length < 6) return null;
+  return digits.slice(-6);
+};
+
 export class TesoroPagosService {
   private static instance: TesoroPagosService;
 
@@ -47,8 +53,9 @@ export class TesoroPagosService {
   }
 
   private cleanReference(reference: string): string {
-    const digits = String(reference).replace(/[^\d]/g, '');
-    if (digits.length >= 6) return digits.slice(-6);
+    const normalized = normalizeVesReference(reference);
+    if (normalized) return normalized;
+    const digits = String(reference || '').replace(/[^\d]/g, '');
     return digits.padStart(6, '0');
   }
 

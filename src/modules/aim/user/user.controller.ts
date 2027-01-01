@@ -1,10 +1,14 @@
 import { Request, Response } from 'express';
 import { UserService } from './user.service';
-import { start } from 'node:repl';
-import { remove } from 'winston';
 
 export class UserController {
     private service = new UserService();
+
+    private canAccessUser(req: Request, targetUserId: number): boolean {
+        const authUserId = Number(req.user?.id);
+        const isSuperAdmin = Boolean(req.user?.isSuperAdmin);
+        return isSuperAdmin || (Number.isInteger(authUserId) && authUserId === targetUserId);
+    }
 
     create = async (req: Request, res: Response) => {
         const { message, status, data } = await this.service.create(req.body);
@@ -27,9 +31,15 @@ export class UserController {
 
     findOne = async (req: Request, res: Response) => {
 
-        const { id } = req.params;
+        const targetId = Number(req.params.id);
+        if (!this.canAccessUser(req, targetId)) {
+            return res.status(403).json({
+                message: 'No tienes permiso para acceder a este usuario.',
+                data: null
+            });
+        }
 
-        const { message, status, data } = await this.service.findOne(+id);
+        const { message, status, data } = await this.service.findOne(targetId);
         
         return res.status(status).json({
             message,
@@ -39,9 +49,15 @@ export class UserController {
 
     update = async (req: Request, res: Response) => {
 
-        const { id } = req.params;
+        const targetId = Number(req.params.id);
+        if (!this.canAccessUser(req, targetId)) {
+            return res.status(403).json({
+                message: 'No tienes permiso para modificar este usuario.',
+                data: null
+            });
+        }
 
-        const { message, status, data } = await this.service.update(+id, req.body);
+        const { message, status, data } = await this.service.update(targetId, req.body);
         
         return res.status(status).json({
             message,
@@ -51,9 +67,15 @@ export class UserController {
 
     remove = async (req: Request, res: Response) => {
 
-        const { id } = req.params;
+        const targetId = Number(req.params.id);
+        if (!this.canAccessUser(req, targetId)) {
+            return res.status(403).json({
+                message: 'No tienes permiso para eliminar este usuario.',
+                data: null
+            });
+        }
 
-        const { status, message, data } = await this.service.remove(+id);
+        const { status, message, data } = await this.service.remove(targetId);
         
         return res.status(status).json({
             message,
