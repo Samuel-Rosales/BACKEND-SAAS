@@ -173,8 +173,16 @@ export class Server {
     }
 
     private middlewares() {
-        // Confianza en el primer proxy (Railway) para obtener IP real en rate limiting
-        this.app.set('trust proxy', 1);
+        // Confianza en proxies delante del backend (por defecto 2 saltos: Cloudflare -> Railway)
+        const parsedHops = Number(process.env.TRUST_PROXY_HOPS);
+        const trustProxyHops =
+            process.env.TRUST_PROXY_HOPS !== undefined &&
+            process.env.TRUST_PROXY_HOPS.trim() !== '' &&
+            Number.isInteger(parsedHops) &&
+            parsedHops >= 0
+                ? parsedHops
+                : 2;
+        this.app.set('trust proxy', trustProxyHops);
 
         // Cabeceras HTTP de seguridad (CORP cross-origin para no bloquear assets/PDFs)
         this.app.use(helmet({

@@ -15,3 +15,8 @@ logs
 .windsurf
 skills-lock.json
 .pgdata
+
+# Local data backups (never commit client data dumps)
+backup_*.json
+db_products_*.json
+*.dump
